@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">السبورة الزجاجية</string>
+    <string name="developer_name">Samer Mohamed Zakaria Mohamed</string>
+    <string name="welcome_tagline">مساحتك الزجاجية الذكية لترتيب الأفكار وربط التفاصيل بمرونة وأناقة</string>
+    <string name="enter_boards">استعراض السبورات</string>
+    <string name="boards_title">سبوراتي</string>
+    <string name="search_boards_hint">ابحث عن سبورة...</string>
+    <string name="clear_search">مسح البحث</string>
+    <string name="new_board">سبورة جديدة</string>
+    <string name="import_backup">استيراد نسخة</string>
+    <string name="settings_title">الإعدادات</string>
+    <string name="offline_badge">غير متصل</string>
+    <string name="online_badge">متصل</string>
+    <string name="whatsapp_contact">تواصل معنا عبر واتساب</string>
+    <string name="whatsapp_number_display">0906610859</string>
+    <string name="whatsapp_number_e164">249906610859</string>
+</resources>

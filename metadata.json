@@ -1,0 +1,6 @@
+{
+  "name": "السبورة الزجاجية",
+  "description": "سبورة زجاجية إبداعية ثلاثية الأبعاد باللغة العربية لترتيب الملاحظات والصور والتسجيلات الصوتية وربطها بخيوط تفاعلية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
