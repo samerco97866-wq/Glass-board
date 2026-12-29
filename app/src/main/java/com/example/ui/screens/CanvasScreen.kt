@@ -163,7 +163,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import coil.size.Scale
 import com.example.data.BoardEntity
 import com.example.data.BoardItemEntity
@@ -177,6 +179,7 @@ import com.example.services.CanvasAudioPlaybackState
 import com.example.services.ExportedRegionResult
 import com.example.services.ExportedVideoResult
 import com.example.services.Point2D
+import com.example.services.SpatialItemIndex
 import com.example.services.VideoExportProgress
 import com.example.services.computeFixedPinAnchor
 import com.example.services.computeThreadControlPoint
@@ -186,6 +189,9 @@ import com.example.ui.PendingAudioOrderRequest
 import com.example.ui.PendingMediaExportChoice
 import com.example.ui.PendingVideoOrderRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import com.example.ui.components.FloatingMusicControls
 import com.example.ui.components.GlassBackdrop
@@ -317,16 +323,16 @@ fun CanvasScreen(
     var hasAutoFocusedCluster by remember(board?.id) { mutableStateOf(false) }
     var userInteractedCamera by remember(board?.id) { mutableStateOf(false) }
 
-    // Quantized buffered world viewport rect (180 world-unit grid) so panning smoothly doesn't
-    // re-filter large item lists every frame while keeping a 360-unit off-screen preload margin.
+    // Quantized buffered world viewport rect (480 world-unit grid) so panning smoothly doesn't
+    // re-filter large item lists often while keeping a generous off-screen preload margin.
     val quantizedWorldRect by remember(board?.id, densityPx) {
         derivedStateOf {
             if (viewportSize.width <= 0 || viewportSize.height <= 0) {
                 null
             } else {
                 val scalePx = (densityPx * zoomScale).coerceAtLeast(0.01f)
-                val pad = 360f
-                val step = 360f
+                val pad = 480f
+                val step = 480f
                 val qLeft = floor((-panOffset.x / scalePx - pad) / step) * step
                 val qTop = floor((-panOffset.y / scalePx - pad) / step) * step
                 val qRight = ceil(((viewportSize.width - panOffset.x) / scalePx + pad) / step) * step
@@ -359,6 +365,7 @@ fun CanvasScreen(
         }
     }
 
+    val latestActiveVideoPlaybackIds by rememberUpdatedState(activeVideoPlaybackIds)
     LaunchedEffect(board?.id, items) {
         val pending = items.filter {
             (it.itemType == BoardItemType.IMAGE || it.itemType == BoardItemType.VIDEO) &&
@@ -393,16 +400,25 @@ fun CanvasScreen(
                 }
             }
             if (offView.isNotEmpty()) {
-                val offViewResolved = withContext(Dispatchers.IO) {
-                    buildMap<String, Float>(offView.size) {
-                        for (item in offView) {
-                            val aspect = MediaStorageManager.resolveItemNaturalAspect(item)
-                            if (aspect != null) put(item.id, aspect)
+                delay(600L)
+                val chunks = offView.chunked(24)
+                for (chunk in chunks) {
+                    while (currentCoroutineContext().isActive && latestActiveVideoPlaybackIds.isNotEmpty()) {
+                        delay(250L)
+                    }
+                    if (!currentCoroutineContext().isActive) return@LaunchedEffect
+                    val chunkResolved = withContext(Dispatchers.IO) {
+                        buildMap<String, Float>(chunk.size) {
+                            for (item in chunk) {
+                                val aspect = MediaStorageManager.resolveItemNaturalAspect(item)
+                                if (aspect != null) put(item.id, aspect)
+                            }
                         }
                     }
-                }
-                if (offViewResolved.isNotEmpty()) {
-                    resolvedAspectMap.putAll(offViewResolved)
+                    if (chunkResolved.isNotEmpty()) {
+                        resolvedAspectMap.putAll(chunkResolved)
+                    }
+                    delay(24L)
                 }
             }
         } else {
@@ -1140,11 +1156,61 @@ fun CanvasScreen(
                             }
                         }
                 ) {
+                    // Pre-cull links against quantizedWorldRect so Layers 1 & 3 never scan hundreds of off-screen links per frame
+                    val isAnyVideoPlaying = activeVideoPlaybackIds.isNotEmpty()
+                    val visibleLinks = remember(
+                        links,
+                        allVisibleItemMap,
+                        quantizedWorldRect,
+                        tappedLinkId,
+                        selectedItemId,
+                        dragOffsets.size,
+                        optimisticPositions.size
+                    ) {
+                        val viewRect = quantizedWorldRect
+                        if (viewRect == null || links.size <= 24 || dragOffsets.isNotEmpty() || optimisticPositions.isNotEmpty()) {
+                            links
+                        } else {
+                            val kept = ArrayList<BoardLinkEntity>(min(links.size, 64))
+                            for (i in links.indices) {
+                                val link = links[i]
+                                if (link.id == tappedLinkId ||
+                                    link.fromItemId == selectedItemId ||
+                                    link.toItemId == selectedItemId
+                                ) {
+                                    kept.add(link)
+                                    continue
+                                }
+                                val a = allVisibleItemMap[link.fromItemId] ?: continue
+                                val b = allVisibleItemMap[link.toItemId] ?: continue
+                                val pad = max(abs(link.curveOffset) * 0.9f, 120f)
+                                val minX = min(a.x, b.x) - pad
+                                val maxX = max(a.x + a.width, b.x + b.width) + pad
+                                if (maxX < viewRect.left || minX > viewRect.right) continue
+                                val minY = min(a.y, b.y) - pad
+                                val maxY = max(a.y + a.height, b.y + b.height) + pad
+                                if (maxY < viewRect.top || minY > viewRect.bottom) continue
+                                kept.add(link)
+                            }
+                            kept
+                        }
+                    }
+                    val renderedPinSpatialIndex = remember(renderedItems, dragOffsets.size, optimisticPositions.size) {
+                        if (renderedItems.size > 24 && dragOffsets.isEmpty() && optimisticPositions.isEmpty()) {
+                            SpatialItemIndex(renderedItems)
+                        } else {
+                            null
+                        }
+                    }
+                    val reusableMainPath = remember { Path() }
+                    val reusableStrandBPath = remember { Path() }
+                    val dashEffectCache = remember { HashMap<Long, PathEffect>() }
+
                     // World Dot Grid Layer (adaptive step doubling avoids thousands of drawCircle calls zoomed out)
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         var stepPx = 36f * densityPx * zoomScale
                         if (stepPx >= 2f) {
-                            val minStepPx = 28f * densityPx
+                            val minStepPx = (if (isAnyVideoPlaying) 40f else 32f) * densityPx
                             while (stepPx < minStepPx) {
                                 stepPx *= 2f
                             }
@@ -1169,18 +1235,20 @@ fun CanvasScreen(
 
                     // Layer 1: 3D Matte-Glass Threads BEHIND items so any item placed in between sits over the thread
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        if (links.isEmpty()) return@Canvas
+                        if (visibleLinks.isEmpty()) return@Canvas
                         val scalePx = densityPx * zoomScale
                         val viewW = size.width
                         val viewH = size.height
+                        val hasLiveOffsets = dragOffsets.isNotEmpty() || optimisticPositions.isNotEmpty()
+                        val simplifiedPass = zoomScale < 0.60f || (isAnyVideoPlaying && visibleLinks.size > 16)
 
-                        for (i in links.indices) {
-                            val link = links[i]
+                        for (i in visibleLinks.indices) {
+                            val link = visibleLinks[i]
                             val rawFrom = allVisibleItemMap[link.fromItemId] ?: continue
                             val rawTo = allVisibleItemMap[link.toItemId] ?: continue
 
-                            val posFrom = liveItemWorldPos(rawFrom)
-                            val posTo = liveItemWorldPos(rawTo)
+                            val posFrom = if (hasLiveOffsets) liveItemWorldPos(rawFrom) else Offset(rawFrom.x, rawFrom.y)
+                            val posTo = if (hasLiveOffsets) liveItemWorldPos(rawTo) else Offset(rawTo.x, rawTo.y)
 
                             // Fast screen-space AABB cull before computing pin anchors or curves
                             val curvePadPx = max(abs(link.curveOffset) * 0.9f, 120f) * scalePx
@@ -1213,14 +1281,17 @@ fun CanvasScreen(
                                 zoomScale = zoomScale,
                                 densityPx = densityPx,
                                 shadowColor = tokens.glassShadow,
-                                isHighlighted = tappedLinkId == link.id
+                                isHighlighted = tappedLinkId == link.id,
+                                mainPath = reusableMainPath,
+                                secondaryPath = reusableStrandBPath,
+                                dashEffectCache = dashEffectCache,
+                                simplifiedPass = simplifiedPass
                             )
                         }
                     }
 
                     // Layer 2: Viewport-culled Items Layer (pan/zoom/drag read strictly in graphicsLayer -> zero sibling recompositions)
-                    val isCrowdedViewport = renderedItems.size > 18
-                    val isAnyVideoPlaying = activeVideoPlaybackIds.isNotEmpty()
+                    val isCrowdedViewport = renderedItems.size > 16
                     val imageDecodeCapCache = remember(board?.id) { mutableMapOf<String, Int>() }
                     renderedItems.forEach { item ->
                         key(item.id) {
@@ -1230,23 +1301,14 @@ fun CanvasScreen(
 
                             val isThisAudioPlaying = canvasAudioPlayback.playingItemId == item.id && canvasAudioPlayback.isPlaying
                             val thisAudioPosMs = if (canvasAudioPlayback.playingItemId == item.id) canvasAudioPlayback.currentMs else 0L
-                            val imageDecodeCapPx = if (item.itemType == BoardItemType.IMAGE) {
-                                val resolvedCap = when {
-                                    isSelected -> 4096
-                                    // Avoid triggering a burst of 4K image decodes mid-pan/zoom while a large video plays
-                                    isAnyVideoPlaying -> imageDecodeCapCache[item.id] ?: if (isCrowdedViewport) 1536 else 2048
-                                    !isCrowdedViewport -> 4096
-                                    else -> 1536
-                                }
-                                imageDecodeCapCache[item.id] = resolvedCap
-                                resolvedCap
-                            } else if (item.itemType == BoardItemType.VIDEO) {
-                                val cap = if (isAnyVideoPlaying) imageDecodeCapCache[item.id] ?: 960 else 1920
-                                imageDecodeCapCache[item.id] = cap
-                                cap
-                            } else {
-                                1536
-                            }
+                            val imageDecodeCapPx = computeCanvasMediaDecodeCapPx(
+                                item = item,
+                                densityPx = densityPx,
+                                isSelected = isSelected,
+                                isCrowdedViewport = isCrowdedViewport,
+                                isAnyVideoPlaying = isAnyVideoPlaying,
+                                cache = imageDecodeCapCache
+                            )
                             CanvasBoardItemNode(
                                 item = item,
                                 livePosProvider = ::liveItemWorldPos,
@@ -1270,21 +1332,26 @@ fun CanvasScreen(
 
                     // Layer 3: Small 3D Matte-Glass Pushpin Heads on visible endpoint item corners
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        if (links.isEmpty()) return@Canvas
+                        if (visibleLinks.isEmpty()) return@Canvas
                         val scalePx = densityPx * zoomScale
                         val viewW = size.width
                         val viewH = size.height
                         val pinPadPx = 28f * scalePx.coerceAtLeast(0.5f)
+                        val hasLiveOffsets = dragOffsets.isNotEmpty() || optimisticPositions.isNotEmpty()
 
                         val maxRenderedZ = renderedItems.maxOfOrNull { it.zIndex } ?: Int.MIN_VALUE
                         fun isPinOccludedLive(pinWorld: Point2D, host: BoardItemEntity): Boolean {
                             if (host.zIndex >= maxRenderedZ) return false
+                            val spatial = renderedPinSpatialIndex
+                            if (spatial != null) {
+                                return spatial.isPinOccluded(pinWorld, host)
+                            }
                             val px = pinWorld.x
                             val py = pinWorld.y
                             for (j in renderedItems.indices) {
                                 val other = renderedItems[j]
                                 if (other.id == host.id || other.zIndex <= host.zIndex) continue
-                                val op = liveItemWorldPos(other)
+                                val op = if (hasLiveOffsets) liveItemWorldPos(other) else Offset(other.x, other.y)
                                 if (px >= op.x && px <= op.x + other.width &&
                                     py >= op.y && py <= op.y + other.height
                                 ) {
@@ -1294,12 +1361,12 @@ fun CanvasScreen(
                             return false
                         }
 
-                        for (i in links.indices) {
-                            val link = links[i]
+                        for (i in visibleLinks.indices) {
+                            val link = visibleLinks[i]
                             val rawFrom = allVisibleItemMap[link.fromItemId] ?: continue
                             val rawTo = allVisibleItemMap[link.toItemId] ?: continue
-                            val posFrom = liveItemWorldPos(rawFrom)
-                            val posTo = liveItemWorldPos(rawTo)
+                            val posFrom = if (hasLiveOffsets) liveItemWorldPos(rawFrom) else Offset(rawFrom.x, rawFrom.y)
+                            val posTo = if (hasLiveOffsets) liveItemWorldPos(rawTo) else Offset(rawTo.x, rawTo.y)
 
                             val fromVisible = panOffset.x + (posFrom.x + rawFrom.width) * scalePx >= -pinPadPx &&
                                 panOffset.x + posFrom.x * scalePx <= viewW + pinPadPx &&
@@ -2802,6 +2869,43 @@ private fun pointToSegmentDistance(p: Offset, a: Offset, b: Offset): Float {
     return hypot(p.x - projX, p.y - projY)
 }
 
+internal fun computeCanvasMediaDecodeCapPx(
+    item: BoardItemEntity,
+    densityPx: Float,
+    isSelected: Boolean,
+    isCrowdedViewport: Boolean,
+    isAnyVideoPlaying: Boolean,
+    cache: MutableMap<String, Int>
+): Int {
+    val cached = cache[item.id]
+    if (item.itemType == BoardItemType.VIDEO) {
+        val target = cached ?: if (isAnyVideoPlaying || isCrowdedViewport) 640 else 960
+        cache[item.id] = target
+        return target
+    }
+    if (item.itemType != BoardItemType.IMAGE) {
+        return 960
+    }
+    if (isSelected) {
+        // Keep selected image crisp up to 2048px (4x less RAM/GPU than 4096px) without downgrading later.
+        val selectedCap = maxOf(cached ?: 0, 2048)
+        cache[item.id] = selectedCap
+        return selectedCap
+    }
+    // Reuse cached decode size so toggling playback or crossing crowded threshold never causes decode thrashing.
+    if (cached != null) return cached
+
+    val maxCardPx = max(item.width, item.height) * densityPx.coerceAtLeast(1f)
+    val bucket = when {
+        maxCardPx <= 520f -> 768
+        maxCardPx <= 820f -> 1024
+        else -> 1280
+    }
+    val cap = if (isAnyVideoPlaying || isCrowdedViewport) min(bucket, 1024) else bucket
+    cache[item.id] = cap
+    return cap
+}
+
 /**
  * Draws a thin, smooth, genuinely 3D matte frosted-glass thread strand that naturally tilts with any
  * diagonal movement angle and contains zero sinusoidal wiggling or zigzag distortion.
@@ -2813,7 +2917,11 @@ private fun DrawScope.drawDetectiveThreadStrand(
     zoomScale: Float,
     densityPx: Float,
     shadowColor: Color,
-    isHighlighted: Boolean = false
+    isHighlighted: Boolean = false,
+    mainPath: Path = Path(),
+    secondaryPath: Path = Path(),
+    dashEffectCache: MutableMap<Long, PathEffect>? = null,
+    simplifiedPass: Boolean = false
 ) {
     val threadColor = Color(link.colorHex)
     val deepMatteColor = Color(
@@ -2849,6 +2957,18 @@ private fun DrawScope.drawDetectiveThreadStrand(
     )
     val mid = Offset(mid2D.x, mid2D.y)
 
+    fun cachedDash(dashStyle: Int, intervals: FloatArray): PathEffect {
+        val qZoom = (zoomScale * 10f).roundToInt().coerceAtLeast(1)
+        val key = (dashStyle.toLong() shl 32) or (qZoom.toLong() and 0xFFFF_FFFFL)
+        if (dashEffectCache == null) {
+            return PathEffect.dashPathEffect(intervals, 0f)
+        }
+        return dashEffectCache.getOrPut(key) {
+            val z = qZoom / 10f
+            PathEffect.dashPathEffect(FloatArray(intervals.size) { idx -> intervals[idx] * z }, 0f)
+        }
+    }
+
     fun draw3DMatteGlassPath(path: Path, effect: PathEffect? = null, widthMult: Float = 1f) {
         val w = baseStroke * widthMult
         if (isHighlighted) {
@@ -2860,30 +2980,34 @@ private fun DrawScope.drawDetectiveThreadStrand(
         }
         // 1. Soft depth cast shadow below
         translate(left = 1.6f * zoomScale, top = 3.0f * zoomScale) {
-            drawPath(
-                path,
-                shadowColor.copy(alpha = 0.14f),
-                style = Stroke(w * 1.95f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect)
-            )
+            if (!simplifiedPass) {
+                drawPath(
+                    path,
+                    shadowColor.copy(alpha = 0.14f),
+                    style = Stroke(w * 1.95f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect)
+                )
+            }
             drawPath(
                 path,
                 shadowColor.copy(alpha = 0.22f),
                 style = Stroke(w * 1.25f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect)
             )
         }
-        // 2. Soft frosted light diffusion halo
-        drawPath(
-            path,
-            auraColor,
-            style = Stroke(w * 1.55f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect)
-        )
-        // 3. Lower-right 3D cylindrical shaded bevel
-        translate(left = 0.38f * w, top = 0.46f * w) {
+        if (!simplifiedPass) {
+            // 2. Soft frosted light diffusion halo
             drawPath(
                 path,
-                deepMatteColor,
-                style = Stroke(w * 0.92f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect)
+                auraColor,
+                style = Stroke(w * 1.55f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect)
             )
+            // 3. Lower-right 3D cylindrical shaded bevel
+            translate(left = 0.38f * w, top = 0.46f * w) {
+                drawPath(
+                    path,
+                    deepMatteColor,
+                    style = Stroke(w * 0.92f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect)
+                )
+            }
         }
         // 4. Translucent frosted-matte core
         drawPath(
@@ -2891,60 +3015,58 @@ private fun DrawScope.drawDetectiveThreadStrand(
             frostedBodyColor,
             style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect)
         )
-        // 5. Soft upper-left matte bevel edge (non-glossy)
-        translate(left = -0.24f * w, top = -0.30f * w) {
-            drawPath(
-                path,
-                frostedRimColor,
-                style = Stroke(w * 0.44f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect)
-            )
+        if (!simplifiedPass) {
+            // 5. Soft upper-left matte bevel edge (non-glossy)
+            translate(left = -0.24f * w, top = -0.30f * w) {
+                drawPath(
+                    path,
+                    frostedRimColor,
+                    style = Stroke(w * 0.44f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect)
+                )
+            }
         }
     }
 
-    val mainPath = Path().apply {
-        moveTo(start.x, start.y)
-        quadraticTo(mid.x, mid.y, end.x, end.y)
-    }
+    mainPath.reset()
+    mainPath.moveTo(start.x, start.y)
+    mainPath.quadraticTo(mid.x, mid.y, end.x, end.y)
 
     when (style) {
         1 -> {
-            val effect = PathEffect.dashPathEffect(floatArrayOf(10f * zoomScale, 6f * zoomScale), 0f)
+            val effect = cachedDash(1, floatArrayOf(10f, 6f))
             draw3DMatteGlassPath(mainPath, effect = effect)
         }
         4 -> {
             draw3DMatteGlassPath(mainPath, widthMult = 0.94f)
-            val beadCount = (dist / (52f * scalePx)).roundToInt().coerceIn(3, 9)
-            val beadR = (2.4f * scalePx).coerceIn(1.7f, 4.8f)
-            for (i in 1 until beadCount) {
-                val t = i.toFloat() / beadCount
-                val bx = (1 - t) * (1 - t) * start.x + 2 * (1 - t) * t * mid.x + t * t * end.x
-                val by = (1 - t) * (1 - t) * start.y + 2 * (1 - t) * t * mid.y + t * t * end.y
-                drawMatteGlassSphere(Offset(bx, by), beadR, threadColor, shadowColor)
+            if (!simplifiedPass) {
+                val beadCount = (dist / (52f * scalePx)).roundToInt().coerceIn(3, 9)
+                val beadR = (2.4f * scalePx).coerceIn(1.7f, 4.8f)
+                for (i in 1 until beadCount) {
+                    val t = i.toFloat() / beadCount
+                    val bx = (1 - t) * (1 - t) * start.x + 2 * (1 - t) * t * mid.x + t * t * end.x
+                    val by = (1 - t) * (1 - t) * start.y + 2 * (1 - t) * t * mid.y + t * t * end.y
+                    drawMatteGlassSphere(Offset(bx, by), beadR, threadColor, shadowColor)
+                }
             }
         }
         5 -> {
             // Smooth dual-filament frosted glass strands (no wiggling/spiral distortion)
             val sep = 1.6f * scalePx
-            val strandA = Path().apply {
-                moveTo(start.x + nx * sep, start.y + ny * sep)
-                quadraticTo(mid.x + nx * sep, mid.y + ny * sep, end.x + nx * sep, end.y + ny * sep)
-            }
-            val strandB = Path().apply {
-                moveTo(start.x - nx * sep, start.y - ny * sep)
-                quadraticTo(mid.x - nx * sep, mid.y - ny * sep, end.x - nx * sep, end.y - ny * sep)
-            }
-            draw3DMatteGlassPath(strandA)
-            draw3DMatteGlassPath(strandB)
+            mainPath.reset()
+            mainPath.moveTo(start.x + nx * sep, start.y + ny * sep)
+            mainPath.quadraticTo(mid.x + nx * sep, mid.y + ny * sep, end.x + nx * sep, end.y + ny * sep)
+            secondaryPath.reset()
+            secondaryPath.moveTo(start.x - nx * sep, start.y - ny * sep)
+            secondaryPath.quadraticTo(mid.x - nx * sep, mid.y - ny * sep, end.x - nx * sep, end.y - ny * sep)
+            draw3DMatteGlassPath(mainPath)
+            draw3DMatteGlassPath(secondaryPath)
         }
         6 -> {
-            val effect = PathEffect.dashPathEffect(floatArrayOf(7f * zoomScale, 6f * zoomScale), 0f)
+            val effect = cachedDash(6, floatArrayOf(7f, 6f))
             draw3DMatteGlassPath(mainPath, effect = effect, widthMult = 1.04f)
         }
         7 -> {
-            val effect = PathEffect.dashPathEffect(
-                floatArrayOf(13f * zoomScale, 5.5f * zoomScale, 2.5f * zoomScale, 5.5f * zoomScale),
-                0f
-            )
+            val effect = cachedDash(7, floatArrayOf(13f, 5.5f, 2.5f, 5.5f))
             draw3DMatteGlassPath(mainPath, effect = effect)
         }
         else -> {
@@ -3133,9 +3255,11 @@ private fun CanvasBoardItemNode(
                                 val request = remember(mediaFile.path, imageDecodeCapPx) {
                                     ImageRequest.Builder(context)
                                         .data(mediaFile)
-                                        // Full 4K when zoomed/selected (<=18 visible); 1536px (>2x card resolution) on crowded zoomed-out views
+                                        // Right-sized card resolution (768-1280px normal, 2048px selected) avoids 64 MB 4K texture stalls
                                         .size(imageDecodeCapPx, imageDecodeCapPx)
+                                        .precision(Precision.INEXACT)
                                         .scale(Scale.FIT)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
                                         .crossfade(false)
                                         .build()
                                 }
@@ -3143,7 +3267,7 @@ private fun CanvasBoardItemNode(
                                     model = request,
                                     contentDescription = item.title,
                                     contentScale = ContentScale.Fit,
-                                    filterQuality = FilterQuality.High,
+                                    filterQuality = FilterQuality.Medium,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }

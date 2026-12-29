@@ -247,6 +247,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var normalizeBoundsJob: Job? = null
+
     fun openBoard(boardId: String) {
         audioRecorderPlayer.stopCanvasAudio()
         stopAllVideos()
@@ -256,7 +258,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _activeBoardId.value = boardId
         _previousDestination.value = AppDestination.BoardList
         _currentDestination.value = AppDestination.Canvas(boardId)
-        viewModelScope.launch(Dispatchers.IO) {
+        normalizeBoundsJob?.cancel()
+        normalizeBoundsJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(1800L)
+            if (_activeBoardId.value != boardId) return@launch
             repository.normalizeMediaItemBounds(boardId)
         }
     }
@@ -272,6 +277,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun navigateBack() {
         when (_currentDestination.value) {
             is AppDestination.Canvas -> {
+                normalizeBoundsJob?.cancel()
+                normalizeBoundsJob = null
                 audioRecorderPlayer.stopCanvasAudio()
                 stopAllVideos()
                 _pendingVideoOrderRequest.value = null

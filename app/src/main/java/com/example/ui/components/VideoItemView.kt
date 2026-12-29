@@ -36,7 +36,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import coil.size.Scale
 import com.example.data.MediaStorageManager
 import com.example.ui.theme.LocalGlassTokens
@@ -60,7 +62,7 @@ fun VideoItemView(
     onPlaybackEnded: () -> Unit,
     modifier: Modifier = Modifier,
     resumePositionMs: Long = 0L,
-    posterMaxPx: Int = 1920,
+    posterMaxPx: Int = 960,
     onPositionChanged: (Long) -> Unit = {}
 ) {
     val tokens = LocalGlassTokens.current
@@ -157,7 +159,9 @@ fun VideoItemView(
                     ImageRequest.Builder(context)
                         .data(thumbFile)
                         .size(posterMaxPx, posterMaxPx)
+                        .precision(Precision.INEXACT)
                         .scale(Scale.FIT)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
                         .crossfade(false)
                         .build()
                 }
@@ -165,7 +169,7 @@ fun VideoItemView(
                     model = posterRequest,
                     contentDescription = "فيديو",
                     contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.High,
+                    filterQuality = FilterQuality.Medium,
                     modifier = Modifier.fillMaxSize()
                 )
             }

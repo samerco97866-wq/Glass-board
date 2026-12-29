@@ -3238,4 +3238,53 @@ class GlassWhiteboardRobolectricTest {
         assertTrue(com.example.services.isHdrColorTransfer(pqFmt))
         assertTrue(com.example.services.isHdrColorTransfer(hlgFmt))
     }
+
+    @Test
+    fun canvasMediaDecodeCapPx_isRightSizedAndStableWithoutThrashing() {
+        val cache = mutableMapOf<String, Int>()
+        val imgItem = BoardItemEntity(
+            id = "img-1", boardId = "b", type = BoardItemType.IMAGE.name,
+            title = "", x = 0f, y = 0f, width = 240f, height = 320f
+        )
+        val vidItem = BoardItemEntity(
+            id = "vid-1", boardId = "b", type = BoardItemType.VIDEO.name,
+            title = "", x = 0f, y = 0f, width = 246f, height = 360f
+        )
+
+        val initialImg = com.example.ui.screens.computeCanvasMediaDecodeCapPx(
+            item = imgItem, densityPx = 3f, isSelected = false,
+            isCrowdedViewport = false, isAnyVideoPlaying = false, cache = cache
+        )
+        assertTrue("Expected right-sized image cap <= 1280, got $initialImg", initialImg <= 1280)
+
+        // Must stay stable when video starts or viewport becomes crowded (no decode thrashing)
+        val duringVideo = com.example.ui.screens.computeCanvasMediaDecodeCapPx(
+            item = imgItem, densityPx = 3f, isSelected = false,
+            isCrowdedViewport = true, isAnyVideoPlaying = true, cache = cache
+        )
+        assertEquals(initialImg, duringVideo)
+
+        // Upgrading on selection caps at 2048px instead of 4096px and does not downgrade afterward
+        val selectedCap = com.example.ui.screens.computeCanvasMediaDecodeCapPx(
+            item = imgItem, densityPx = 3f, isSelected = true,
+            isCrowdedViewport = false, isAnyVideoPlaying = false, cache = cache
+        )
+        assertEquals(2048, selectedCap)
+        val afterDeselect = com.example.ui.screens.computeCanvasMediaDecodeCapPx(
+            item = imgItem, densityPx = 3f, isSelected = false,
+            isCrowdedViewport = true, isAnyVideoPlaying = true, cache = cache
+        )
+        assertEquals(2048, afterDeselect)
+
+        val vidCapDuringPlay = com.example.ui.screens.computeCanvasMediaDecodeCapPx(
+            item = vidItem, densityPx = 3f, isSelected = false,
+            isCrowdedViewport = false, isAnyVideoPlaying = true, cache = cache
+        )
+        assertEquals(640, vidCapDuringPlay)
+        val vidCapAfterPlay = com.example.ui.screens.computeCanvasMediaDecodeCapPx(
+            item = vidItem, densityPx = 3f, isSelected = false,
+            isCrowdedViewport = false, isAnyVideoPlaying = false, cache = cache
+        )
+        assertEquals(640, vidCapAfterPlay)
+    }
 }
