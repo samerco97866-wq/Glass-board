@@ -24,8 +24,10 @@ import com.example.services.CanvasAudioPlaybackState
 import com.example.services.ExportedRegionResult
 import com.example.services.ExportedVideoResult
 import com.example.services.MusicCacheState
+import com.example.services.RecordingPhase
 import com.example.services.RegionImageExporter
 import com.example.services.RegionVideoExporter
+import com.example.services.StorageJanitor
 import com.example.services.VideoExportProgress
 import com.example.ui.theme.AppPalettes
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +46,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -182,6 +186,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             musicManager.ensureCached()
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { StorageJanitor.clean(getApplication<Application>(), database.boardDao()) }
+        }
         // Keep welcome/splash screen visible for ~2.35s minimum before transitioning smoothly
         viewModelScope.launch {
             delay(2350L)
@@ -210,6 +217,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         redoStack.clear()
         _canUndo.value = undoStack.isNotEmpty()
         _canRedo.value = false
+    }
+
+    private var resumeMusicOnForeground = false
+
+    fun onAppBackgrounded() {
+        if (isMusicPlaying.value) {
+            resumeMusicOnForeground = true
+            musicManager.pause()
+        }
+        audioRecorderPlayer.stopRecording()
+        audioRecorderPlayer.stopPreview(resetPosition = false)
+        audioRecorderPlayer.pauseCanvasAudioWithGrace()
+        stopAllVideos()
+    }
+
+    fun onAppForegrounded() {
+        if (!resumeMusicOnForeground) return
+        resumeMusicOnForeground = false
+        musicManager.play()?.let { emitMessage(it) }
     }
 
     fun dismissWelcome() {
@@ -448,6 +474,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Audio Recording & Playback ---
     fun startAudioRecording(boardId: String) {
+        if (recorderState.value.phase == RecordingPhase.RECORDED) {
+            audioRecorderPlayer.discardCurrentRecording()
+        }
+        stopAllVideos()
+        musicManager.pause()
         val file = mediaStorage.createTempAudioFile(boardId)
         audioRecorderPlayer.startRecording(file)
     }
@@ -748,42 +779,47 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Undo / Redo ---
-    fun undo(boardId: String) {
-        if (undoStack.isEmpty()) return
-        val current = BoardSnapshot(
-            items = activeBoardItems.value.toList(),
-            links = activeBoardLinks.value.toList()
-        )
-        val previous = undoStack.removeAt(undoStack.lastIndex)
-        redoStack.add(current)
-        _canUndo.value = undoStack.isNotEmpty()
-        _canRedo.value = redoStack.isNotEmpty()
-        val retainedIds = previous.items.mapTo(HashSet()) { it.id }
-        prunePlaybackStateForRetainedIds(retainedIds)
+    private val historyMutex = Mutex()
+
+    fun undo(boardId: String) = moveHistory(boardId, undoStack, redoStack, "تعذر التراجع")
+
+    fun redo(boardId: String) = moveHistory(boardId, redoStack, undoStack, "تعذر الإعادة")
+
+    private fun moveHistory(
+        boardId: String,
+        from: MutableList<BoardSnapshot>,
+        to: MutableList<BoardSnapshot>,
+        errorText: String
+    ) {
         viewModelScope.launch {
-            repository.restoreBoardSnapshot(boardId, previous.items, previous.links)
-                .onFailure { emitMessage(it.message ?: "تعذر التراجع") }
+            historyMutex.withLock {
+                if (_activeBoardId.value != boardId || from.isEmpty()) return@withLock
+                val data = repository.getBoardForExport(boardId) ?: return@withLock
+                if (_activeBoardId.value != boardId || from.isEmpty()) return@withLock
+
+                val current = BoardSnapshot(items = data.second, links = data.third)
+                val target = from.removeAt(from.lastIndex)
+                to.add(current)
+                val cap = maxHistorySnapshotsForSize(current.items.size)
+                while (to.size > cap) to.removeAt(0)
+                refreshHistoryFlags()
+                prunePlaybackStateForRetainedIds(target.items.mapTo(HashSet()) { it.id })
+
+                repository.restoreBoardSnapshot(boardId, target.items, target.links).onFailure {
+                    if (_activeBoardId.value == boardId && to.lastOrNull() === current) {
+                        to.removeAt(to.lastIndex)
+                        from.add(target)
+                        refreshHistoryFlags()
+                    }
+                    emitMessage(it.message ?: errorText)
+                }
+            }
         }
     }
 
-    fun redo(boardId: String) {
-        if (redoStack.isEmpty()) return
-        val current = BoardSnapshot(
-            items = activeBoardItems.value.toList(),
-            links = activeBoardLinks.value.toList()
-        )
-        val next = redoStack.removeAt(redoStack.lastIndex)
-        val cap = maxHistorySnapshotsForSize(current.items.size)
-        undoStack.add(current)
-        while (undoStack.size > cap) undoStack.removeAt(0)
+    private fun refreshHistoryFlags() {
         _canUndo.value = undoStack.isNotEmpty()
         _canRedo.value = redoStack.isNotEmpty()
-        val retainedIds = next.items.mapTo(HashSet()) { it.id }
-        prunePlaybackStateForRetainedIds(retainedIds)
-        viewModelScope.launch {
-            repository.restoreBoardSnapshot(boardId, next.items, next.links)
-                .onFailure { emitMessage(it.message ?: "تعذر الإعادة") }
-        }
     }
 
     private fun prunePlaybackStateForRetainedIds(retainedIds: Set<String>) {
@@ -828,7 +864,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _isBusy.value = false
             res.onSuccess { result ->
                 _exportedImageResult.value = result
-                emitMessage("تم حفظ الصورة")
+                emitMessage(
+                    if (result.savedToGallery) "تم الحفظ في المعرض"
+                    else "تعذر الحفظ في المعرض، استخدم زر المشاركة"
+                )
             }.onFailure { err ->
                 emitMessage(err.message ?: "فشل تصدير المنطقة المحددة")
             }
@@ -1028,7 +1067,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (videoExportToken != myToken || myCancelToken.get()) return@launch
                 res.onSuccess { result ->
                     _exportedVideoResult.value = result
-                    emitMessage("تم حفظ الفيديو")
+                    emitMessage(
+                        if (result.savedToGallery) "تم الحفظ في المعرض"
+                        else "تعذر الحفظ في المعرض، استخدم زر المشاركة"
+                    )
                 }.onFailure { err ->
                     val msg = err.message ?: "تعذر تصدير الفيديو"
                     if (msg.contains("إلغاء")) {
@@ -1129,7 +1171,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (videoExportToken != myToken || myCancelToken.get()) return@launch
                 res.onSuccess { result ->
                     _exportedVideoResult.value = result
-                    emitMessage("تم حفظ الفيديو")
+                    emitMessage(
+                        if (result.savedToGallery) "تم الحفظ في المعرض"
+                        else "تعذر الحفظ في المعرض، استخدم زر المشاركة"
+                    )
                 }.onFailure { err ->
                     val msg = err.message ?: "تعذر تصدير الفيديو"
                     if (msg.contains("إلغاء")) {

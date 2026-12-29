@@ -505,9 +505,14 @@ fun PaperNoteCard(
                                         var totalDy = 0f
                                         var lastPos = down.position
                                         var lockedScroll = false
-                                        val slop = 7f
+                                        // Must stay slightly below CanvasScreen's item dragStartThresholdPx (0.40 * touchSlop, 4..8px)
+                                        // so vertical scrolling inside long clippings wins before card drag activates.
+                                        val slop = (viewConfiguration.touchSlop * 0.35f).coerceIn(3f, 7f)
                                         while (true) {
                                             val event = awaitPointerEvent()
+                                            if (event.changes.count { it.pressed } > 1) {
+                                                break
+                                            }
                                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                             if (!change.pressed) {
                                                 if (lockedScroll) change.consume()

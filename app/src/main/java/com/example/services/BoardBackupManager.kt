@@ -2,6 +2,7 @@ package com.example.services
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.JsonReader
 import android.util.JsonToken
 import android.util.JsonWriter
@@ -10,6 +11,7 @@ import com.example.data.BoardItemEntity
 import com.example.data.BoardLinkEntity
 import com.example.data.BoardRepository
 import com.example.ui.theme.MAX_CLIPPING_DESIGN_INDEX
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -82,6 +84,13 @@ class BoardBackupManager(
         password: String,
         destUri: Uri
     ): Result<String> = withContext(Dispatchers.IO) {
+        var wroteToDest = false
+        var missingMedia = 0
+        fun discardPartial() {
+            if (wroteToDest) runCatching {
+                DocumentsContract.deleteDocument(context.contentResolver, destUri)
+            }
+        }
         try {
             if (password.length < 4) {
                 return@withContext Result.failure(
@@ -98,7 +107,10 @@ class BoardBackupManager(
             fun registerMedia(prefix: String, rawPath: String?): String? {
                 if (rawPath.isNullOrBlank()) return null
                 val f = File(rawPath)
-                if (!f.isFile || !f.canRead() || f.length() <= 0L) return null
+                if (!f.isFile || !f.canRead() || f.length() <= 0L) {
+                    missingMedia++
+                    return null
+                }
                 val sanitizedName = sanitizeEntryFileName(f.name)
                 var candidate = "media/${prefix}_$sanitizedName"
                 var suffix = 1
@@ -122,8 +134,10 @@ class BoardBackupManager(
             val baseNonce = ByteArray(IV_LEN).also { random.nextBytes(it) }
             val secretKey = deriveAesKey(password, salt)
 
-            val rawOut = context.contentResolver.openOutputStream(destUri)
+            val rawOut = runCatching { context.contentResolver.openOutputStream(destUri, "wt") }.getOrNull()
+                ?: context.contentResolver.openOutputStream(destUri)
                 ?: return@withContext Result.failure(IOException("تعذر فتح مسار الحفظ المختار"))
+            wroteToDest = true
 
             rawOut.use { stream ->
                 val bufferedOut = BufferedOutputStream(stream, STREAM_BUFFER_BYTES)
@@ -173,10 +187,18 @@ class BoardBackupManager(
                 bufferedOut.flush()
             }
 
-            Result.success(board.title)
+            Result.success(
+                if (missingMedia == 0) board.title
+                else "${board.title} (تنبيه: تعذر تضمين $missingMedia من ملفات الوسائط)"
+            )
+        } catch (e: CancellationException) {
+            discardPartial()
+            throw e
         } catch (_: OutOfMemoryError) {
+            discardPartial()
             Result.failure(IOException("الذاكرة المتاحة غير كافية لإنشاء النسخة الاحتياطية"))
         } catch (e: Exception) {
+            discardPartial()
             Result.failure(IOException("فشل إنشاء النسخة الاحتياطية المشفرة: ${e.message ?: ""}", e))
         }
     }
@@ -431,6 +453,7 @@ class BoardBackupManager(
             createdBoardId?.let { repository.mediaStorage.deleteBoardMedia(it) }
             Result.failure(IOException("ملف النسخة الاحتياطية غير صالح أو تالف: ${e.message ?: ""}", e))
         } finally {
+            createdBoardId?.let { repository.mediaStorage.deleteBoardMedia(it) }
             stagingDir.deleteRecursively()
         }
     }

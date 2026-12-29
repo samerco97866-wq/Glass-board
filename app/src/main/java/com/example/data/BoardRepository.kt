@@ -360,7 +360,8 @@ class BoardRepository(
             var newMediaPath: String? = null
             if (!item.mediaPath.isNullOrBlank()) {
                 val src = File(item.mediaPath)
-                if (src.exists()) {
+                require(src.isFile && src.length() > 0L) { "تعذر اللصق: ملف العنصر الأصلي لم يعد موجوداً" }
+                run {
                     val ext = src.extension.ifBlank { "dat" }
                     val subDir = when (item.itemType) {
                         BoardItemType.AUDIO, BoardItemType.UPLOADED_AUDIO -> "audio"
@@ -449,21 +450,18 @@ class BoardRepository(
             require(fromItemId != toItemId) { "لا يمكن ربط العنصر بنفسه" }
             val fromItem = dao.getItemById(fromItemId)
             val toItem = dao.getItemById(toItemId)
+            require(fromItem?.boardId == boardId && toItem?.boardId == boardId) {
+                "أحد العنصرين لم يعد موجوداً"
+            }
             val existingBetween = dao.getLinksBetween(boardId, fromItemId, toItemId)
 
-            var fAx = 0.96f
-            var fAy = 0.5f
-            var tAx = 0.04f
-            var tAy = 0.5f
-            if (fromItem != null && toItem != null) {
-                val fittedFrom = fitItemBoundsToAspect(fromItem, MediaStorageManager.resolveItemNaturalAspect(fromItem))
-                val fittedTo = fitItemBoundsToAspect(toItem, MediaStorageManager.resolveItemNaturalAspect(toItem))
-                val (aNorm, bNorm) = computeDistinctPinAnchors(fittedFrom, fittedTo, existingBetween)
-                fAx = aNorm.first
-                fAy = aNorm.second
-                tAx = bNorm.first
-                tAy = bNorm.second
-            }
+            val fittedFrom = fitItemBoundsToAspect(fromItem, MediaStorageManager.resolveItemNaturalAspect(fromItem))
+            val fittedTo = fitItemBoundsToAspect(toItem, MediaStorageManager.resolveItemNaturalAspect(toItem))
+            val (aNorm, bNorm) = computeDistinctPinAnchors(fittedFrom, fittedTo, existingBetween)
+            val fAx = aNorm.first
+            val fAy = aNorm.second
+            val tAx = bNorm.first
+            val tAy = bNorm.second
 
             val style = Random.nextInt(10)
             val colorPool = if (style == 3 || style == 9) ExtraPlainThreadColors else ThreadColorOptions

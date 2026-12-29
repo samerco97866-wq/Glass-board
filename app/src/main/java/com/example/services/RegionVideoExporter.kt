@@ -46,7 +46,8 @@ data class ExportedVideoResult(
     val savedDisplayName: String,
     val widthPx: Int,
     val heightPx: Int,
-    val durationMs: Long
+    val durationMs: Long,
+    val savedToGallery: Boolean = true
 )
 
 data class VideoExportProgress(
@@ -405,10 +406,12 @@ class RegionVideoExporter(private val context: Context) {
                         val effH = if (normRot == 90 || normRot == 270) prevDec.videoWidth else prevDec.videoHeight
                         if (effW > 0 && effH > 0) {
                             val lastTex = glRenderer.captureOesToTexture2D(oesTexId, prevDec.stMatrix, effW, effH)
-                            videoTexById.put(
-                                prevItem.id,
-                                CachedVideoTex(lastTex, effW, effH, isBottomOrigin = true)
-                            )?.let { old -> glRenderer.deleteTexture(old.texId) }
+                            if (lastTex != 0) {
+                                videoTexById.put(
+                                    prevItem.id,
+                                    CachedVideoTex(lastTex, effW, effH, isBottomOrigin = true)
+                                )?.let { old -> glRenderer.deleteTexture(old.texId) }
+                            }
                         }
                     }
                     prevDec?.release()
@@ -601,7 +604,7 @@ class RegionVideoExporter(private val context: Context) {
             }
 
             onProgress(0.96f)
-            saveVideoToMediaStore(outputFile, fileName, verifiedOutWidth, verifiedOutHeight)
+            val savedToGallery = saveVideoToMediaStore(outputFile, fileName, verifiedOutWidth, verifiedOutHeight)
 
             val shareUri = FileProvider.getUriForFile(
                 context,
@@ -616,7 +619,8 @@ class RegionVideoExporter(private val context: Context) {
                     savedDisplayName = fileName,
                     widthPx = verifiedOutWidth,
                     heightPx = verifiedOutHeight,
-                    durationMs = totalDurationMs
+                    durationMs = totalDurationMs,
+                    savedToGallery = savedToGallery
                 )
             )
         } catch (e: InterruptedException) {
@@ -1135,7 +1139,7 @@ class RegionVideoExporter(private val context: Context) {
             }
 
             onProgress(0.96f)
-            saveVideoToMediaStore(outputFile, fileName, verifiedOutWidth, verifiedOutHeight)
+            val savedToGallery = saveVideoToMediaStore(outputFile, fileName, verifiedOutWidth, verifiedOutHeight)
 
             val shareUri = FileProvider.getUriForFile(
                 context,
@@ -1150,7 +1154,8 @@ class RegionVideoExporter(private val context: Context) {
                     savedDisplayName = fileName,
                     widthPx = verifiedOutWidth,
                     heightPx = verifiedOutHeight,
-                    durationMs = totalDurationMs
+                    durationMs = totalDurationMs,
+                    savedToGallery = savedToGallery
                 )
             )
         } catch (e: InterruptedException) {
@@ -1692,8 +1697,8 @@ class RegionVideoExporter(private val context: Context) {
         return fromExtractor
     }
 
-    private fun saveVideoToMediaStore(videoFile: File, fileName: String, widthPx: Int, heightPx: Int) {
-        if (!videoFile.exists() || videoFile.length() == 0L) return
+    private fun saveVideoToMediaStore(videoFile: File, fileName: String, widthPx: Int, heightPx: Int): Boolean {
+        if (!videoFile.exists() || videoFile.length() == 0L) return false
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -1705,24 +1710,29 @@ class RegionVideoExporter(private val context: Context) {
             }
         }
         val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return
-        runCatching {
-            resolver.openOutputStream(uri)?.use { out ->
+        var created: Uri? = null
+        return try {
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+            created = uri
+            val out = resolver.openOutputStream(uri) ?: throw IOException("تعذر فتح ملف المعرض للحفظ")
+            out.use { o ->
                 FileInputStream(videoFile).use { input ->
                     val buffer = ByteArray(128 * 1024)
                     while (true) {
                         val read = input.read(buffer)
                         if (read <= 0) break
-                        out.write(buffer, 0, read)
+                        o.write(buffer, 0, read)
                     }
                 }
-            } ?: throw IOException("تعذر فتح ملف المعرض للحفظ")
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
                 resolver.update(uri, done, null, null)
             }
-        }.onFailure {
-            runCatching { resolver.delete(uri, null, null) }
+            true
+        } catch (_: Exception) {
+            created?.let { runCatching { resolver.delete(it, null, null) } }
+            false
         }
     }
 

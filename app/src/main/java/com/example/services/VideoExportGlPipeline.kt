@@ -103,56 +103,61 @@ internal class VideoExportEglSurface(private val surface: Surface) {
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
 
     init {
-        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-        if (eglDisplay === EGL14.EGL_NO_DISPLAY) {
-            throw IOException("تعذر تهيئة EGL display لتصدير الفيديو")
-        }
-        val version = IntArray(2)
-        if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
-            throw IOException("تعذر بدء EGL لتصدير الفيديو")
-        }
-
-        val configAttribsWithRecordable = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL_RECORDABLE_ANDROID, 1,
-            EGL14.EGL_NONE
-        )
-        val configAttribsFallback = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_NONE
-        )
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val numConfigs = IntArray(1)
-        val chosen = EGL14.eglChooseConfig(eglDisplay, configAttribsWithRecordable, 0, configs, 0, 1, numConfigs, 0) &&
-            numConfigs[0] > 0 && configs[0] != null
-        if (!chosen) {
-            numConfigs[0] = 0
-            if (!EGL14.eglChooseConfig(eglDisplay, configAttribsFallback, 0, configs, 0, 1, numConfigs, 0) ||
-                numConfigs[0] <= 0
-            ) {
-                throw IOException("تعذر اختيار إعدادات EGL المناسبة للتصدير")
+        try {
+            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            if (eglDisplay === EGL14.EGL_NO_DISPLAY) {
+                throw IOException("تعذر تهيئة EGL display لتصدير الفيديو")
             }
-        }
-        val config = configs[0] ?: throw IOException("تعذر اختيار إعدادات EGL")
+            val version = IntArray(2)
+            if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
+                throw IOException("تعذر بدء EGL لتصدير الفيديو")
+            }
 
-        val contextAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
-        eglContext = EGL14.eglCreateContext(eglDisplay, config, EGL14.EGL_NO_CONTEXT, contextAttribs, 0)
-        if (eglContext === EGL14.EGL_NO_CONTEXT) {
-            throw IOException("تعذر إنشاء سياق الرسوميات للتصدير")
-        }
+            val configAttribsWithRecordable = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL_RECORDABLE_ANDROID, 1,
+                EGL14.EGL_NONE
+            )
+            val configAttribsFallback = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_NONE
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val numConfigs = IntArray(1)
+            val chosen = EGL14.eglChooseConfig(eglDisplay, configAttribsWithRecordable, 0, configs, 0, 1, numConfigs, 0) &&
+                numConfigs[0] > 0 && configs[0] != null
+            if (!chosen) {
+                numConfigs[0] = 0
+                if (!EGL14.eglChooseConfig(eglDisplay, configAttribsFallback, 0, configs, 0, 1, numConfigs, 0) ||
+                    numConfigs[0] <= 0
+                ) {
+                    throw IOException("تعذر اختيار إعدادات EGL المناسبة للتصدير")
+                }
+            }
+            val config = configs[0] ?: throw IOException("تعذر اختيار إعدادات EGL")
 
-        val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
-        eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, surface, surfaceAttribs, 0)
-        if (eglSurface === EGL14.EGL_NO_SURFACE) {
-            throw IOException("تعذر إنشاء سطح التصدير الرسومي")
+            val contextAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+            eglContext = EGL14.eglCreateContext(eglDisplay, config, EGL14.EGL_NO_CONTEXT, contextAttribs, 0)
+            if (eglContext === EGL14.EGL_NO_CONTEXT) {
+                throw IOException("تعذر إنشاء سياق الرسوميات للتصدير")
+            }
+
+            val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
+            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, surface, surfaceAttribs, 0)
+            if (eglSurface === EGL14.EGL_NO_SURFACE) {
+                throw IOException("تعذر إنشاء سطح التصدير الرسومي")
+            }
+        } catch (t: Throwable) {
+            release()
+            throw t
         }
     }
 
@@ -490,8 +495,11 @@ internal class VideoExportRenderer(
         captureWidth: Int,
         captureHeight: Int
     ): Int {
-        val w = captureWidth.coerceIn(64, outWidth)
-        val h = captureHeight.coerceIn(64, outHeight)
+        val safeW = captureWidth.coerceAtLeast(1).toFloat()
+        val safeH = captureHeight.coerceAtLeast(1).toFloat()
+        val scale = kotlin.math.min(1f, kotlin.math.min(outWidth.toFloat() / safeW, outHeight.toFloat() / safeH))
+        val w = (safeW * scale).toInt().coerceIn(64, outWidth)
+        val h = (safeH * scale).toInt().coerceIn(64, outHeight)
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
         val dstTex = ids[0]
@@ -504,6 +512,11 @@ internal class VideoExportRenderer(
 
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboIds[0])
         GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, dstTex, 0)
+        if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glDeleteTextures(1, ids, 0)
+            return 0
+        }
         GLES20.glViewport(0, 0, w, h)
         GLES20.glDisable(GLES20.GL_BLEND)
 
@@ -787,7 +800,7 @@ internal class SequentialVideoDecoder(
 
     private fun createAndStartDecoder(mime: String, format: MediaFormat, surface: Surface): MediaCodec {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !format.containsKey(MediaFormat.KEY_PRIORITY)) {
-            runCatching { format.setInteger(MediaFormat.KEY_PRIORITY, 0) }
+            runCatching { format.setInteger(MediaFormat.KEY_PRIORITY, 1) }
         }
         // First try default (hardware-accelerated) decoder for blazing speed.
         // If all hardware decoder slots are occupied by live MediaPlayer playback on a budget SoC
@@ -853,7 +866,11 @@ internal class SequentialVideoDecoder(
                     }
                     if (inIndex < 0) break
                     val inBuf = runCatching { decoder.getInputBuffer(inIndex) }.getOrNull() ?: break
-                    val sampleSize = extractor.readSampleData(inBuf, 0)
+                    val sampleSize = try {
+                        extractor.readSampleData(inBuf, 0)
+                    } catch (_: Exception) {
+                        -1
+                    }
                     if (sampleSize < 0) {
                         runCatching {
                             decoder.queueInputBuffer(inIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -898,8 +915,8 @@ internal class SequentialVideoDecoder(
                     if (shouldRender) {
                         synchronized(frameSyncLock) { frameAvailable = false }
                     }
-                    runCatching { decoder.releaseOutputBuffer(outIndex, shouldRender) }
-                    if (shouldRender) {
+                    val released = runCatching { decoder.releaseOutputBuffer(outIndex, shouldRender) }.isSuccess
+                    if (shouldRender && released) {
                         if (awaitAndLatchFrame()) {
                             hasRenderedFrame = true
                             lastDecodedPtsUs = max(lastDecodedPtsUs, framePtsUs)

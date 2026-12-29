@@ -37,6 +37,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -93,11 +94,22 @@ fun CoverCropDialog(
     var userZoom by remember(sourceUri) { mutableFloatStateOf(1f) }
     var panOffset by remember(sourceUri) { mutableStateOf(Offset.Zero) }
 
+    DisposableEffect(sourceUri) {
+        onDispose {
+            previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+            previewBitmap = null
+        }
+    }
+
     LaunchedEffect(sourceUri) {
         isLoading = true
         val res = mediaStorage.loadExifPreviewBitmap(sourceUri, maxDim = 1280)
         res.onSuccess { bmp ->
+            val old = previewBitmap
             previewBitmap = bmp
+            if (old != null && old !== bmp && !old.isRecycled) {
+                old.recycle()
+            }
             isLoading = false
         }.onFailure { err ->
             isLoading = false

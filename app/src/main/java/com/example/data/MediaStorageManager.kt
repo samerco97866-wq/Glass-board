@@ -538,7 +538,13 @@ class MediaStorageManager(private val context: Context) {
 
             val rotated = applyExifOrientationFromFile(tempFile, decoded)
             if (rotated !== decoded) decoded.recycle()
+            if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) {
+                if (!rotated.isRecycled) rotated.recycle()
+                throw kotlinx.coroutines.CancellationException("Preview load cancelled")
+            }
             Result.success(rotated)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: OutOfMemoryError) {
             Result.failure(IOException("الصورة كبيرة جداً على الذاكرة المتاحة", e))
         } catch (e: Exception) {
@@ -588,6 +594,10 @@ class MediaStorageManager(private val context: Context) {
 
             val w = rotated.width
             val h = rotated.height
+            if (w < 2 || h < 2) {
+                rotated.recycle()
+                return@withContext Result.failure(IOException("أبعاد الصورة صغيرة جداً للقص"))
+            }
             val leftPx = (normLeft.coerceIn(0f, 0.99f) * w).toInt().coerceIn(0, w - 2)
             val topPx = (normTop.coerceIn(0f, 0.99f) * h).toInt().coerceIn(0, h - 2)
             val rightPx = (normRight.coerceIn(0.01f, 1f) * w).toInt().coerceIn(leftPx + 2, w)

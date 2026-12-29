@@ -60,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,10 +119,11 @@ fun BoardListScreen(
     val tokens = LocalGlassTokens.current
     val adaptive = LocalAdaptiveSpec.current
 
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var draftBoardTitle by remember { mutableStateOf("") }
-    var draftBoardDescription by remember { mutableStateOf("") }
-    var draftCoverUri by remember { mutableStateOf<Uri?>(null) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var draftBoardTitle by rememberSaveable { mutableStateOf("") }
+    var draftBoardDescription by rememberSaveable { mutableStateOf("") }
+    var draftCoverUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    val draftCoverUri = draftCoverUriString?.let(Uri::parse)
 
     var editTarget by remember { mutableStateOf<BoardEntity?>(null) }
     var editTitleText by remember { mutableStateOf("") }
@@ -129,21 +131,21 @@ fun BoardListScreen(
 
     var deleteTarget by remember { mutableStateOf<BoardEntity?>(null) }
 
-    var coverPickerTargetBoardId by remember { mutableStateOf<String?>(null) }
-    var pendingCropSourceUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingCropTargetBoardId by remember { mutableStateOf<String?>(null) }
+    var coverPickerTargetBoardId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCropSourceUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCropTargetBoardId by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Encrypted backup export/import states
-    var exportTargetBoard by remember { mutableStateOf<BoardEntity?>(null) }
-    var exportDestUri by remember { mutableStateOf<Uri?>(null) }
-    var importSourceUri by remember { mutableStateOf<Uri?>(null) }
+    var exportTargetBoardId by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportDestUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var importSourceUriString by rememberSaveable { mutableStateOf<String?>(null) }
 
     val draftCoverLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             pendingCropTargetBoardId = null
-            pendingCropSourceUri = uri
+            pendingCropSourceUriString = uri.toString()
         }
     }
 
@@ -154,7 +156,7 @@ fun BoardListScreen(
         coverPickerTargetBoardId = null
         if (uri != null && targetId != null) {
             pendingCropTargetBoardId = targetId
-            pendingCropSourceUri = uri
+            pendingCropSourceUriString = uri.toString()
         }
     }
 
@@ -162,9 +164,9 @@ fun BoardListScreen(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         if (uri != null) {
-            exportDestUri = uri
+            exportDestUriString = uri.toString()
         } else {
-            exportTargetBoard = null
+            exportTargetBoardId = null
         }
     }
 
@@ -172,7 +174,7 @@ fun BoardListScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            importSourceUri = uri
+            importSourceUriString = uri.toString()
         }
     }
 
@@ -497,8 +499,12 @@ fun BoardListScreen(
                                                 onUpdateCover(summary.board.id, null)
                                             },
                                             onExportBackup = {
-                                                exportTargetBoard = summary.board
-                                                val safe = summary.board.title.replace(Regex("\\s+"), "_").take(20)
+                                                exportTargetBoardId = summary.board.id
+                                                val safe = summary.board.title
+                                                    .replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
+                                                    .trim('_')
+                                                    .take(20)
+                                                    .ifBlank { "board" }
                                                 exportDocLauncher.launch("${safe}_backup.gwb")
                                             },
                                             onDelete = {
@@ -589,7 +595,7 @@ fun BoardListScreen(
                             Text(if (draftCoverUri == null) "إضافة غلاف (اختياري)" else "تغيير الغلاف")
                         }
                         if (draftCoverUri != null) {
-                            IconButton(onClick = { draftCoverUri = null }) {
+                            IconButton(onClick = { draftCoverUriString = null }) {
                                 Icon(Icons.Rounded.Close, contentDescription = "إزالة الغلاف")
                             }
                         }
@@ -602,7 +608,7 @@ fun BoardListScreen(
                         onCreateBoard(draftBoardTitle, draftCoverUri, draftBoardDescription) {
                             draftBoardTitle = ""
                             draftBoardDescription = ""
-                            draftCoverUri = null
+                            draftCoverUriString = null
                             showCreateDialog = false
                         }
                     },
@@ -711,8 +717,8 @@ fun BoardListScreen(
     }
 
     // Backup Export Password Prompt
-    val pendingExportBoard = exportTargetBoard
-    val pendingExportUri = exportDestUri
+    val pendingExportBoard = exportTargetBoardId?.let { id -> boards.firstOrNull { it.board.id == id }?.board }
+    val pendingExportUri = exportDestUriString?.let(Uri::parse)
     if (pendingExportBoard != null && pendingExportUri != null) {
         BackupPasswordDialog(
             title = "تشفير النسخة الاحتياطية",
@@ -720,52 +726,52 @@ fun BoardListScreen(
             confirmLabel = "تصدير مشفر",
             isLoading = isBusy,
             onDismiss = {
-                exportTargetBoard = null
-                exportDestUri = null
+                exportTargetBoardId = null
+                exportDestUriString = null
             },
             onConfirm = { password ->
                 onExportBackup(pendingExportBoard.id, password, pendingExportUri) {
-                    exportTargetBoard = null
-                    exportDestUri = null
+                    exportTargetBoardId = null
+                    exportDestUriString = null
                 }
             }
         )
     }
 
     // Backup Import Password Prompt
-    val pendingImportUri = importSourceUri
+    val pendingImportUri = importSourceUriString?.let(Uri::parse)
     if (pendingImportUri != null) {
         BackupPasswordDialog(
             title = "استيراد نسخة احتياطية",
             description = "أدخل كلمة مرور فك التشفير لاستعادة اللوحة وجميع عناصرها وروابطها.",
             confirmLabel = "فك التشفير والاستيراد",
             isLoading = isBusy,
-            onDismiss = { importSourceUri = null },
+            onDismiss = { importSourceUriString = null },
             onConfirm = { password ->
                 onImportBackup(pendingImportUri, password) {
-                    importSourceUri = null
+                    importSourceUriString = null
                 }
             }
         )
     }
 
     // Interactive Cover Image Cropper Dialog (runs for both new board covers and existing board covers)
-    val cropSource = pendingCropSourceUri
+    val cropSource = pendingCropSourceUriString?.let(Uri::parse)
     if (cropSource != null) {
         val targetBoardId = pendingCropTargetBoardId
         CoverCropDialog(
             sourceUri = cropSource,
             onDismiss = {
-                pendingCropSourceUri = null
+                pendingCropSourceUriString = null
                 pendingCropTargetBoardId = null
             },
             onConfirmCroppedUri = { croppedUri ->
-                pendingCropSourceUri = null
+                pendingCropSourceUriString = null
                 pendingCropTargetBoardId = null
                 if (targetBoardId != null) {
                     onUpdateCover(targetBoardId, croppedUri)
                 } else {
-                    draftCoverUri = croppedUri
+                    draftCoverUriString = croppedUri.toString()
                 }
             },
             onError = onNotify

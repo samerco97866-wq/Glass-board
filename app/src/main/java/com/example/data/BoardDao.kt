@@ -169,4 +169,10 @@ interface BoardDao {
         }
         touchBoard(boardId, now)
     }
+
+    @Query("SELECT mediaPath FROM board_items WHERE mediaPath IS NOT NULL")
+    suspend fun getAllItemMediaPaths(): List<String>
+
+    @Query("SELECT coverImagePath FROM boards WHERE coverImagePath IS NOT NULL")
+    suspend fun getAllCoverPaths(): List<String>
 }

@@ -60,6 +60,7 @@ fun VideoItemView(
     onPlaybackEnded: () -> Unit,
     modifier: Modifier = Modifier,
     resumePositionMs: Long = 0L,
+    posterMaxPx: Int = 1920,
     onPositionChanged: (Long) -> Unit = {}
 ) {
     val tokens = LocalGlassTokens.current
@@ -152,10 +153,10 @@ fun VideoItemView(
             // Sharp poster frame underneath — removed once the first live video frame renders to stop full-frame overdraw
             if (thumbFile != null && thumbExists && !(isPlaying && hasRenderedFirstFrame)) {
                 val context = LocalContext.current
-                val posterRequest = remember(thumbFile.path) {
+                val posterRequest = remember(thumbFile.path, posterMaxPx) {
                     ImageRequest.Builder(context)
                         .data(thumbFile)
-                        .size(1920, 1920)
+                        .size(posterMaxPx, posterMaxPx)
                         .scale(Scale.FIT)
                         .crossfade(false)
                         .build()
@@ -190,11 +191,15 @@ fun VideoItemView(
                     }
                     isPrepared = false
                     activePlayer = null
-                    runCatching { mp?.stop() }
-                    runCatching { mp?.release() }
                     val surf = activeSurface
                     activeSurface = null
-                    runCatching { surf?.release() }
+                    runCatching { mp?.pause() }
+                    runCatching { mp?.setSurface(null) }
+                    kotlin.concurrent.thread(name = "video-release") {
+                        runCatching { mp?.stop() }
+                        runCatching { mp?.release() }
+                        runCatching { surf?.release() }
+                    }
                 }
             }
 

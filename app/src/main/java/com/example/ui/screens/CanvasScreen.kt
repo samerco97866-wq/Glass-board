@@ -116,6 +116,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -305,6 +306,7 @@ fun CanvasScreen(
     }
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var isSearchFocused by remember { mutableStateOf(false) }
     val allowKeyboardShortcuts = hasPhysicalKeyboard &&
         viewportSize.width > 0 &&
         with(density) { viewportSize.width.toDp() >= 840.dp }
@@ -317,14 +319,14 @@ fun CanvasScreen(
 
     // Quantized buffered world viewport rect (180 world-unit grid) so panning smoothly doesn't
     // re-filter large item lists every frame while keeping a 360-unit off-screen preload margin.
-    val quantizedWorldRect by remember(densityPx) {
+    val quantizedWorldRect by remember(board?.id, densityPx) {
         derivedStateOf {
             if (viewportSize.width <= 0 || viewportSize.height <= 0) {
                 null
             } else {
                 val scalePx = (densityPx * zoomScale).coerceAtLeast(0.01f)
                 val pad = 360f
-                val step = 180f
+                val step = 360f
                 val qLeft = floor((-panOffset.x / scalePx - pad) / step) * step
                 val qTop = floor((-panOffset.y / scalePx - pad) / step) * step
                 val qRight = ceil(((viewportSize.width - panOffset.x) / scalePx + pad) / step) * step
@@ -338,21 +340,23 @@ fun CanvasScreen(
     // Reads strictly from the zero-I/O memory cache during composition, then resolves any uncached headers on IO.
     val resolvedAspectMap = remember(board?.id) { mutableStateMapOf<String, Float>() }
     val rawItemMap = remember(items) { items.associateBy { it.id } }
-    val effectiveItems = remember(items, resolvedAspectMap.size) {
-        var changed = false
-        val mapped = ArrayList<BoardItemEntity>(items.size)
-        for (i in items.indices) {
-            val item = items[i]
-            val fitted = if (item.itemType == BoardItemType.IMAGE || item.itemType == BoardItemType.VIDEO) {
-                val aspect = resolvedAspectMap[item.id] ?: MediaStorageManager.peekCachedItemNaturalAspect(item)
-                if (aspect != null) fitItemBoundsToAspect(item, aspect) else item
-            } else {
-                item
+    val effectiveItems by remember(board?.id, items) {
+        derivedStateOf {
+            var changed = false
+            val mapped = ArrayList<BoardItemEntity>(items.size)
+            for (i in items.indices) {
+                val item = items[i]
+                val fitted = if (item.itemType == BoardItemType.IMAGE || item.itemType == BoardItemType.VIDEO) {
+                    val aspect = resolvedAspectMap[item.id] ?: MediaStorageManager.peekCachedItemNaturalAspect(item)
+                    if (aspect != null) fitItemBoundsToAspect(item, aspect) else item
+                } else {
+                    item
+                }
+                if (fitted !== item) changed = true
+                mapped.add(fitted)
             }
-            if (fitted !== item) changed = true
-            mapped.add(fitted)
+            if (changed) mapped else items
         }
-        if (changed) mapped else items
     }
 
     LaunchedEffect(board?.id, items) {
@@ -754,7 +758,7 @@ fun CanvasScreen(
         modifier = Modifier
             .fillMaxSize()
             .onPreviewKeyEvent { event ->
-                if (!allowKeyboardShortcuts || isAnyDialogOpen || event.type != KeyEventType.KeyDown) {
+                if (!allowKeyboardShortcuts || isAnyDialogOpen || isSearchFocused || event.type != KeyEventType.KeyDown) {
                     return@onPreviewKeyEvent false
                 }
                 val ctrlOrMeta = event.isCtrlPressed || event.isMetaPressed
@@ -1236,6 +1240,10 @@ fun CanvasScreen(
                                 }
                                 imageDecodeCapCache[item.id] = resolvedCap
                                 resolvedCap
+                            } else if (item.itemType == BoardItemType.VIDEO) {
+                                val cap = if (isAnyVideoPlaying) imageDecodeCapCache[item.id] ?: 960 else 1920
+                                imageDecodeCapCache[item.id] = cap
+                                cap
                             } else {
                                 1536
                             }
@@ -1468,6 +1476,7 @@ fun CanvasScreen(
                                         }
                                     },
                                     onClear = { canvasSearchQuery = "" },
+                                    onFocusChange = { isSearchFocused = it },
                                     modifier = Modifier.widthIn(min = 140.dp, max = adaptive.canvasSearchWidth)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -1623,6 +1632,7 @@ fun CanvasScreen(
                                         }
                                     },
                                     onClear = { canvasSearchQuery = "" },
+                                    onFocusChange = { isSearchFocused = it },
                                     modifier = Modifier.weight(1f)
                                 )
 
@@ -1696,6 +1706,7 @@ fun CanvasScreen(
                                     canvasSearchQuery = ""
                                     showCompactSearchBar = false
                                 },
+                                onFocusChange = { isSearchFocused = it },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -2531,8 +2542,10 @@ private fun CanvasSearchFieldPill(
     onQueryChange: (String) -> Unit,
     onNextMatch: () -> Unit,
     onClear: () -> Unit,
+    onFocusChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    DisposableEffect(Unit) { onDispose { onFocusChange(false) } }
     val tokens = LocalGlassTokens.current
     Surface(
         shape = CircleShape,
@@ -2578,6 +2591,7 @@ private fun CanvasSearchFieldPill(
                     cursorBrush = SolidColor(tokens.palette.primary),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onFocusChanged { onFocusChange(it.isFocused) }
                         .testTag("canvas_search_input")
                 )
             }
@@ -3002,8 +3016,9 @@ private fun ZoomPercentText(
     modifier: Modifier = Modifier,
     fontWeight: FontWeight? = null
 ) {
+    val currentProvider by rememberUpdatedState(zoomScaleProvider)
     val zoomPercent by remember {
-        derivedStateOf { (zoomScaleProvider() * 100f).roundToInt() }
+        derivedStateOf { (currentProvider() * 100f).roundToInt() }
     }
     Text(
         text = "$zoomPercent%",
@@ -3144,6 +3159,7 @@ private fun CanvasBoardItemNode(
                         isSelected = isSelected,
                         onPlaybackEnded = onVideoPlaybackEnded,
                         resumePositionMs = videoResumePositionMs,
+                        posterMaxPx = imageDecodeCapPx,
                         onPositionChanged = onVideoPositionChanged,
                         modifier = Modifier.fillMaxSize()
                     )

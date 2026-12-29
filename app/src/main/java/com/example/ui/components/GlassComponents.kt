@@ -90,6 +90,7 @@ fun GlassBackdrop(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
+            if (w <= 0f || h <= 0f) return@Canvas
             val orbAlphaPrimary = if (tokens.isDark) 0.28f else 0.24f
             val orbAlphaSecondary = if (tokens.isDark) 0.24f else 0.20f
             val orbAlphaTertiary = if (tokens.isDark) 0.20f else 0.18f

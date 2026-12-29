@@ -900,7 +900,10 @@ fun ExportSuccessDialog(
         title = { Text("تم تصدير المنطقة المحددة") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("تم حفظ الصورة عالية الدقة في معرض الجهاز بنجاح.")
+                Text(
+                    if (result.savedToGallery) "تم حفظ الصورة عالية الدقة في معرض الجهاز بنجاح."
+                    else "تم إنشاء الصورة، لكن تعذر حفظها تلقائياً في المعرض. يمكنك مشاركتها أو حفظها باستخدام زر المشاركة."
+                )
                 Text(
                     text = "الأبعاد: ${result.widthPx} × ${result.heightPx} بكسل",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1024,7 +1027,10 @@ fun VideoExportSuccessDialog(
         title = { Text("تم تصدير الفيديو بنجاح") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("تم حفظ الفيديو عالي الجودة في معرض الجهاز (Movies/GlassWhiteboard).")
+                Text(
+                    if (result.savedToGallery) "تم حفظ الفيديو عالي الجودة في معرض الجهاز (Movies/GlassWhiteboard)."
+                    else "تم إنشاء الفيديو، لكن تعذر حفظه تلقائياً في المعرض. يمكنك مشاركته أو حفظه باستخدام زر المشاركة."
+                )
                 Text(
                     text = "الأبعاد: ${result.widthPx} × ${result.heightPx} بكسل",
                     style = MaterialTheme.typography.bodyMedium,

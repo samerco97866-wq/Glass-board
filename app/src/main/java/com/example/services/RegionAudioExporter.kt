@@ -145,7 +145,7 @@ internal class RegionAudioExporter(private val context: Context) {
             val activeMuxer = muxer ?: return
             if (endOfStream) {
                 var queuedEos = false
-                for (attempt in 0 until 20) {
+                for (attempt in 0 until 200) {
                     val inIdx = activeEncoder.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
                         activeEncoder.queueInputBuffer(
@@ -159,7 +159,7 @@ internal class RegionAudioExporter(private val context: Context) {
                         break
                     }
                     // Drain output to free input slot
-                    val outIdx = activeEncoder.dequeueOutputBuffer(bufferInfo, 0L)
+                    val outIdx = activeEncoder.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
                     if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && !muxerStarted) {
                         trackIndex = activeMuxer.addTrack(activeEncoder.outputFormat)
                         activeMuxer.start()
@@ -177,7 +177,11 @@ internal class RegionAudioExporter(private val context: Context) {
                         activeEncoder.releaseOutputBuffer(outIdx, false)
                     }
                 }
-                if (!queuedEos) return
+                if (!queuedEos) {
+                    // Still drain any already-buffered output so short clips do not drop tail audio
+                    drainEncoder(endOfStream = false)
+                    return
+                }
             }
             var eosRetries = 0
             while (true) {
@@ -216,13 +220,20 @@ internal class RegionAudioExporter(private val context: Context) {
         fun feedStereoPcm(stereoSamples: ShortArray, frameCount: Int) {
             val activeEncoder = encoder ?: return
             var frameOffset = 0
+            var nullInputRetries = 0
             while (frameOffset < frameCount && !cancelToken.get()) {
                 val inIdx = activeEncoder.dequeueInputBuffer(TIMEOUT_US)
                 if (inIdx < 0) {
                     drainEncoder(endOfStream = false)
                     continue
                 }
-                val inBuf = activeEncoder.getInputBuffer(inIdx) ?: continue
+                val inBuf = activeEncoder.getInputBuffer(inIdx)
+                if (inBuf == null) {
+                    drainEncoder(endOfStream = false)
+                    if (++nullInputRetries > 32) break
+                    continue
+                }
+                nullInputRetries = 0
                 inBuf.clear()
                 val maxFramesInBuf = inBuf.remaining() / (TARGET_CHANNELS * 2)
                 val framesToWrite = min(maxFramesInBuf, frameCount - frameOffset)
@@ -433,6 +444,7 @@ internal class RegionAudioExporter(private val context: Context) {
             var inputDone = false
             var outputDone = false
             var sawAnyOutput = false
+            var stalledCycles = 0
 
             while (!outputDone && !cancelToken.get()) {
                 if (!inputDone) {
@@ -456,13 +468,18 @@ internal class RegionAudioExporter(private val context: Context) {
                             decoder.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0)
                             extractor.advance()
                             fedCount++
+                            stalledCycles = 0
                         }
                     }
                 }
 
                 val outIdx = decoder.dequeueOutputBuffer(info, TIMEOUT_US)
                 when {
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (++stalledCycles > 1_250) break
+                    }
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        stalledCycles = 0
                         val fmt = decoder.outputFormat
                         if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             srcSampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
@@ -477,6 +494,7 @@ internal class RegionAudioExporter(private val context: Context) {
                         }
                     }
                     outIdx >= 0 -> {
+                        stalledCycles = 0
                         val outBuf = decoder.getOutputBuffer(outIdx)
                         if (outBuf != null && info.size > 0) {
                             outBuf.position(info.offset)
@@ -515,7 +533,7 @@ internal class RegionAudioExporter(private val context: Context) {
     }
 
     /**
-     * Normalizes decoded PCM (16-bit int or 32-bit float, any channel count, any sample rate)
+     * Normalizes decoded PCM (8/16/24/32-bit int or 32-bit float, any channel count, any sample rate)
      * into 44.1 kHz stereo 16-bit PCM using linear interpolation resampling.
      */
     internal fun convertToTargetStereoPcm(
@@ -529,39 +547,88 @@ internal class RegionAudioExporter(private val context: Context) {
         val safeRate = srcSampleRate.coerceAtLeast(8_000)
         val ordered = buffer.slice().order(ByteOrder.LITTLE_ENDIAN)
 
-        val srcStereo: ShortArray = if (srcPcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-            val floatCount = byteSize / 4
-            val frameCount = floatCount / safeChannels
-            if (frameCount <= 0) return ShortArray(0)
-            val fb = ordered.asFloatBuffer()
-            val out = ShortArray(frameCount * 2)
-            for (f in 0 until frameCount) {
-                val base = f * safeChannels
-                val l = fb.get(base).coerceIn(-1f, 1f)
-                val r = if (safeChannels >= 2) fb.get(base + 1).coerceIn(-1f, 1f) else l
-                out[f * 2] = (l * 32767f).toInt().toShort()
-                out[f * 2 + 1] = (r * 32767f).toInt().toShort()
-            }
-            out
-        } else {
-            val shortCount = byteSize / 2
-            val frameCount = shortCount / safeChannels
-            if (frameCount <= 0) return ShortArray(0)
-            val sb = ordered.asShortBuffer()
-            if (safeChannels == TARGET_CHANNELS && safeRate == TARGET_SAMPLE_RATE) {
+        val srcStereo: ShortArray = when {
+            srcPcmEncoding == AudioFormat.ENCODING_PCM_FLOAT -> {
+                val floatCount = byteSize / 4
+                val frameCount = floatCount / safeChannels
+                if (frameCount <= 0) return ShortArray(0)
+                val fb = ordered.asFloatBuffer()
                 val out = ShortArray(frameCount * 2)
-                sb.get(out, 0, frameCount * 2)
-                return out
+                for (f in 0 until frameCount) {
+                    val base = f * safeChannels
+                    val l = fb.get(base).coerceIn(-1f, 1f)
+                    val r = if (safeChannels >= 2) fb.get(base + 1).coerceIn(-1f, 1f) else l
+                    out[f * 2] = (l * 32767f).toInt().toShort()
+                    out[f * 2 + 1] = (r * 32767f).toInt().toShort()
+                }
+                out
             }
-            val out = ShortArray(frameCount * 2)
-            for (f in 0 until frameCount) {
-                val base = f * safeChannels
-                val l = sb.get(base)
-                val r = if (safeChannels >= 2) sb.get(base + 1) else l
-                out[f * 2] = l
-                out[f * 2 + 1] = r
+            srcPcmEncoding == AudioFormat.ENCODING_PCM_8BIT -> {
+                val frameCount = byteSize / safeChannels
+                if (frameCount <= 0) return ShortArray(0)
+                val out = ShortArray(frameCount * 2)
+                for (f in 0 until frameCount) {
+                    val base = f * safeChannels
+                    val l = (((ordered.get(base).toInt() and 0xFF) - 128) shl 8).toShort()
+                    val r = if (safeChannels >= 2) (((ordered.get(base + 1).toInt() and 0xFF) - 128) shl 8).toShort() else l
+                    out[f * 2] = l
+                    out[f * 2 + 1] = r
+                }
+                out
             }
-            out
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                srcPcmEncoding == AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                val sampleCount = byteSize / 3
+                val frameCount = sampleCount / safeChannels
+                if (frameCount <= 0) return ShortArray(0)
+                val out = ShortArray(frameCount * 2)
+                for (f in 0 until frameCount) {
+                    val baseBytes = f * safeChannels * 3
+                    val l = (((ordered.get(baseBytes + 2).toInt()) shl 8) or (ordered.get(baseBytes + 1).toInt() and 0xFF)).toShort()
+                    val r = if (safeChannels >= 2) {
+                        (((ordered.get(baseBytes + 5).toInt()) shl 8) or (ordered.get(baseBytes + 4).toInt() and 0xFF)).toShort()
+                    } else l
+                    out[f * 2] = l
+                    out[f * 2 + 1] = r
+                }
+                out
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                srcPcmEncoding == AudioFormat.ENCODING_PCM_32BIT -> {
+                val intCount = byteSize / 4
+                val frameCount = intCount / safeChannels
+                if (frameCount <= 0) return ShortArray(0)
+                val ib = ordered.asIntBuffer()
+                val out = ShortArray(frameCount * 2)
+                for (f in 0 until frameCount) {
+                    val base = f * safeChannels
+                    val l = (ib.get(base) shr 16).toShort()
+                    val r = if (safeChannels >= 2) (ib.get(base + 1) shr 16).toShort() else l
+                    out[f * 2] = l
+                    out[f * 2 + 1] = r
+                }
+                out
+            }
+            else -> {
+                val shortCount = byteSize / 2
+                val frameCount = shortCount / safeChannels
+                if (frameCount <= 0) return ShortArray(0)
+                val sb = ordered.asShortBuffer()
+                if (safeChannels == TARGET_CHANNELS && safeRate == TARGET_SAMPLE_RATE) {
+                    val out = ShortArray(frameCount * 2)
+                    sb.get(out, 0, frameCount * 2)
+                    return out
+                }
+                val out = ShortArray(frameCount * 2)
+                for (f in 0 until frameCount) {
+                    val base = f * safeChannels
+                    val l = sb.get(base)
+                    val r = if (safeChannels >= 2) sb.get(base + 1) else l
+                    out[f * 2] = l
+                    out[f * 2 + 1] = r
+                }
+                out
+            }
         }
 
         val srcFrames = srcStereo.size / 2

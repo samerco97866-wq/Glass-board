@@ -55,7 +55,8 @@ data class ExportedRegionResult(
     val shareUri: Uri,
     val savedDisplayName: String,
     val widthPx: Int,
-    val heightPx: Int
+    val heightPx: Int,
+    val savedToGallery: Boolean = true
 )
 
 class RegionImageExporter(private val context: Context) {
@@ -195,7 +196,9 @@ class RegionImageExporter(private val context: Context) {
                 if (estimatedPixels > maxPixels) {
                     candidateScale = sqrt(maxPixels / (selW * selH))
                 }
-                candidateScale = candidateScale.coerceIn(1.0f, 6.0f)
+                candidateScale = candidateScale
+                    .coerceAtMost(16_384f / longEdge)
+                    .coerceIn(0.05f, 6.0f)
                 val w = max(240, (selW * candidateScale).toInt())
                 val h = max(240, (selH * candidateScale).toInt())
                 try {
@@ -346,7 +349,7 @@ class RegionImageExporter(private val context: Context) {
                     out.fd.sync()
                 }
 
-                saveFileToMediaStore(shareFile, fileName)
+                val savedToGallery = saveFileToMediaStore(shareFile, fileName)
 
                 val shareUri = FileProvider.getUriForFile(
                     context,
@@ -359,7 +362,8 @@ class RegionImageExporter(private val context: Context) {
                         shareUri = shareUri,
                         savedDisplayName = fileName,
                         widthPx = outWidth,
-                        heightPx = outHeight
+                        heightPx = outHeight,
+                        savedToGallery = savedToGallery
                     )
                 )
             } finally {
@@ -435,8 +439,8 @@ class RegionImageExporter(private val context: Context) {
         return rotated
     }
 
-    private fun saveFileToMediaStore(sourceFile: File, fileName: String) {
-        if (!sourceFile.exists() || sourceFile.length() == 0L) return
+    private fun saveFileToMediaStore(sourceFile: File, fileName: String): Boolean {
+        if (!sourceFile.exists() || sourceFile.length() == 0L) return false
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
@@ -446,19 +450,20 @@ class RegionImageExporter(private val context: Context) {
             }
         }
         val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
-        runCatching {
-            resolver.openOutputStream(uri)?.use { out ->
-                sourceFile.inputStream().use { input ->
-                    input.copyTo(out)
-                }
-            }
+        var created: Uri? = null
+        return try {
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+            created = uri
+            val out = resolver.openOutputStream(uri) ?: throw IOException("Cannot open gallery file")
+            out.use { o -> sourceFile.inputStream().use { it.copyTo(o) } }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
                 resolver.update(uri, done, null, null)
             }
-        }.onFailure {
-            runCatching { resolver.delete(uri, null, null) }
+            true
+        } catch (_: Exception) {
+            created?.let { runCatching { resolver.delete(it, null, null) } }
+            false
         }
     }
 

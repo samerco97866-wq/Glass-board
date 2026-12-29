@@ -3026,4 +3026,143 @@ class GlassWhiteboardRobolectricTest {
         assertEquals("0906610859", context.getString(R.string.whatsapp_number_display))
         assertEquals("249906610859", context.getString(R.string.whatsapp_number_e164))
     }
+
+    @Test
+    fun duplicateItem_andCreateLink_rejectMissingMediaOrDeletedEndpoints() = runTest {
+        val boardA = repository.createBoard("سبورة أ", null).getOrThrow()
+        val boardB = repository.createBoard("سبورة ب", null).getOrThrow()
+
+        val imgSrcFile = File(context.cacheDir, "dup_src.png")
+        val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(30, 140, 160))
+        }
+        FileOutputStream(imgSrcFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+
+        val imgItem = repository.addImageItem(boardA.id, Uri.fromFile(imgSrcFile), "صورة", 10f, 10f, 1).getOrThrow()
+        File(imgItem.mediaPath!!).delete()
+        val dupRes = repository.duplicateItem(imgItem, 2)
+        assertTrue("Expected failure when duplicating item with missing media file", dupRes.isFailure)
+
+        val noteA = repository.addNoteItem(boardA.id, BoardItemType.CLIPPING, "أ", "نص", 0, 0f, 0f, 1).getOrThrow()
+        val noteB = repository.addNoteItem(boardB.id, BoardItemType.CLIPPING, "ب", "نص", 0, 0f, 0f, 1).getOrThrow()
+        assertTrue(repository.createLink(boardA.id, noteA.id, "missing-id").isFailure)
+        assertTrue(repository.createLink(boardA.id, noteA.id, noteB.id).isFailure)
+    }
+
+    @Test
+    fun regionImageExport_handlesVeryLargeWorldSelectionWithoutOom() = runTest {
+        val board = repository.createBoard("مساحة كبيرة", null).getOrThrow()
+        val note = repository.addNoteItem(
+            board.id, BoardItemType.CLIPPING, "كبير", "اختبار مساحة ضخمة", 0, 100f, 100f, 1
+        ).getOrThrow()
+        val res = regionExporter.exportRegion(
+            boardTitle = board.title,
+            selectionWorldRect = RectF(0f, 0f, 10_000f, 8_000f),
+            items = listOf(note),
+            links = emptyList(),
+            palette = AppPalettes[0],
+            isDark = false
+        )
+        assertTrue("Huge region export failed: ${res.exceptionOrNull()}", res.isSuccess)
+        val out = res.getOrThrow()
+        assertTrue(out.widthPx > 0 && out.heightPx > 0)
+        assertTrue(out.widthPx.toLong() * out.heightPx.toLong() <= 33_000_000L)
+    }
+
+    @Test
+    fun storageJanitor_cleansOnlyStaleUnreferencedFiles() = runTest {
+        val now = System.currentTimeMillis()
+        val tenDaysAgo = now - 10L * 24L * 60L * 60L * 1000L
+
+        val board = repository.createBoard("تنظيف", null).getOrThrow()
+        val activeImgFile = File(context.cacheDir, "janitor_active.png")
+        val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.CYAN)
+        }
+        FileOutputStream(activeImgFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        val item = repository.addImageItem(board.id, Uri.fromFile(activeImgFile), "حية", 0f, 0f, 1).getOrThrow()
+        val activeMedia = File(item.mediaPath!!)
+        activeMedia.setLastModified(tenDaysAgo)
+
+        val orphanFile = File(repository.mediaStorage.boardDir(board.id), "images/orphan_old.png").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(64))
+            setLastModified(tenDaysAgo)
+        }
+        val activeVideoThumb = File(repository.mediaStorage.boardDir(board.id), "video/vid_1.mp4.thumb.jpg").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(64))
+            setLastModified(tenDaysAgo)
+        }
+        val activeVideoFile = File(repository.mediaStorage.boardDir(board.id), "video/vid_1.mp4").apply {
+            writeBytes(ByteArray(64))
+            setLastModified(tenDaysAgo)
+        }
+        db.boardDao().insertItem(
+            BoardItemEntity(
+                id = "vid-keep",
+                boardId = board.id,
+                type = BoardItemType.VIDEO.name,
+                title = "",
+                mediaPath = activeVideoFile.absolutePath,
+                x = 0f, y = 0f, width = 100f, height = 100f
+            )
+        )
+
+        val oldExport = File(File(context.cacheDir, "exports").apply { mkdirs() }, "old.png").apply {
+            writeBytes(ByteArray(64))
+            setLastModified(tenDaysAgo)
+        }
+        val freshExport = File(File(context.cacheDir, "exports"), "fresh.png").apply {
+            writeBytes(ByteArray(64))
+        }
+        val oldStageDir = File(context.cacheDir, "import_stage_old").apply {
+            mkdirs()
+            File(this, "a.tmp").writeBytes(ByteArray(16))
+            setLastModified(tenDaysAgo)
+        }
+
+        com.example.services.StorageJanitor.clean(context, db.boardDao())
+
+        assertTrue("Active image must be preserved", activeMedia.exists())
+        assertTrue("Active video must be preserved", activeVideoFile.exists())
+        assertTrue("Active video thumbnail must be preserved", activeVideoThumb.exists())
+        assertFalse("Orphan old media must be deleted", orphanFile.exists())
+        assertFalse("Stale export must be deleted", oldExport.exists())
+        assertTrue("Fresh export must be preserved", freshExport.exists())
+        assertFalse("Stale staging dir must be deleted", oldStageDir.exists())
+    }
+
+    @Test
+    fun coverCrop_rejectsOnePixelImageGracefully() = runTest {
+        val tinyFile = File(context.cacheDir, "tiny_1x1.png")
+        val bmp = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+            setPixel(0, 0, android.graphics.Color.BLUE)
+        }
+        FileOutputStream(tinyFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+
+        val res = repository.mediaStorage.saveCroppedCoverToCache(Uri.fromFile(tinyFile), 0f, 0f, 1f, 1f)
+        assertTrue("1x1 crop must return failure instead of throwing", res.isFailure)
+    }
+
+    @Test
+    fun regionAudioExporter_decodes8BitPcmProperly() {
+        val exporter = com.example.services.RegionAudioExporter(context)
+        // 8-bit unsigned PCM: 128 = silence (0), 255 = near +max, 0 = -max
+        val buf = java.nio.ByteBuffer.wrap(byteArrayOf(128.toByte(), 255.toByte(), 0.toByte()))
+        val out = exporter.convertToTargetStereoPcm(
+            buffer = buf,
+            byteSize = 3,
+            srcSampleRate = 44_100,
+            srcChannels = 1,
+            srcPcmEncoding = android.media.AudioFormat.ENCODING_PCM_8BIT
+        )
+        assertEquals(6, out.size)
+        assertEquals(0, out[0].toInt())
+        assertTrue(out[2] > 30_000)
+        assertTrue(out[4] < -30_000)
+    }
 }
