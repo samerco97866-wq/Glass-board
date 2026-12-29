@@ -3287,4 +3287,34 @@ class GlassWhiteboardRobolectricTest {
         )
         assertEquals(640, vidCapAfterPlay)
     }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun drawImageItem_preservesAllFourCornersWithoutCropping() {
+        val outBmp = Bitmap.createBitmap(300, 200, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.WHITE)
+        }
+        val srcBmp = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(20, 120, 180))
+        }
+        val item = BoardItemEntity(
+            id = "img-corner", boardId = "b", type = BoardItemType.IMAGE.name,
+            title = "", x = 50f, y = 50f, width = 200f, height = 100f
+        )
+        val canvas = android.graphics.Canvas(outBmp)
+        regionExporter.drawImageItem(
+            canvas = canvas,
+            item = item,
+            bitmap = srcBmp,
+            isDark = false,
+            titleTypeface = android.graphics.Typeface.DEFAULT
+        )
+        val expected = android.graphics.Color.rgb(20, 120, 180)
+        assertEquals(expected, outBmp.getPixel(50, 50))
+        assertEquals(expected, outBmp.getPixel(249, 50))
+        assertEquals(expected, outBmp.getPixel(50, 149))
+        assertEquals(expected, outBmp.getPixel(249, 149))
+        srcBmp.recycle()
+        outBmp.recycle()
+    }
 }

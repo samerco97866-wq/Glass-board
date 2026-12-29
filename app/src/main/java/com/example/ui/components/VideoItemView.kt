@@ -50,9 +50,9 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Frameless soft-rounded video card mirroring the clean aesthetic of image items on the board.
- * Uses TextureView so playback clips perfectly to RoundedCornerShape(12.dp) and transforms smoothly
- * under Compose graphicsLayer pan/zoom without SurfaceView hole-punching artifacts.
+ * Frameless video card displaying 100% of the original video frame with zero corner cropping or padding.
+ * Uses TextureView so playback transforms smoothly under Compose graphicsLayer pan/zoom without
+ * SurfaceView hole-punching artifacts.
  */
 @Composable
 fun VideoItemView(
@@ -66,7 +66,8 @@ fun VideoItemView(
     onPositionChanged: (Long) -> Unit = {}
 ) {
     val tokens = LocalGlassTokens.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = androidx.compose.ui.graphics.RectangleShape
+    val shadowShape = RoundedCornerShape(3.dp)
     val latestOnPlaybackEnded by rememberUpdatedState(onPlaybackEnded)
     val latestOnPositionChanged by rememberUpdatedState(onPositionChanged)
 
@@ -134,7 +135,7 @@ fun VideoItemView(
                 .size(width = fitW, height = fitH)
                 .shadow(
                     elevation = if (isSelected) 22.dp else 12.dp,
-                    shape = shape,
+                    shape = shadowShape,
                     ambientColor = tokens.glassShadow
                 )
         )

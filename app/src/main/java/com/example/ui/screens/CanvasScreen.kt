@@ -3209,9 +3209,9 @@ private fun CanvasBoardItemNode(
                     )
                 }
 
-                // Frameless rounded photo card — hugs exact image aspect ratio with zero bars and zero cropping
+                // Frameless photo card — shows 100% of the original image with zero corner cropping, bars, or padding
                 BoardItemType.IMAGE -> {
-                    val shape = RoundedCornerShape(12.dp)
+                    val shape = androidx.compose.ui.graphics.RectangleShape
                     val mediaPath = item.mediaPath?.takeIf { it.isNotBlank() }
                     val mediaFile = remember(mediaPath) { mediaPath?.let(::File) }
                     val naturalAspect = mediaPath?.let { MediaStorageManager.peekCachedImageAspect(it, readExif = true) }
@@ -3236,7 +3236,8 @@ private fun CanvasBoardItemNode(
                                 .size(width = fitW, height = fitH)
                                 .shadow(
                                     elevation = if (isSelected) 22.dp else 12.dp,
-                                    shape = shape,
+                                    shape = RoundedCornerShape(3.dp),
+                                    clip = false,
                                     ambientColor = tokens.glassShadow
                                 )
                                 .clip(shape)
@@ -3275,7 +3276,7 @@ private fun CanvasBoardItemNode(
                     }
                 }
 
-                // Frameless rounded video card — mirrors image card look with zero title or extra clutter
+                // Frameless video card — shows 100% of the original video frame with zero corner cropping, bars, or padding
                 BoardItemType.VIDEO -> {
                     VideoItemView(
                         mediaPath = item.mediaPath,
