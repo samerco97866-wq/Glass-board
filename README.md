@@ -1,7 +1,8 @@
 # Glass Whiteboard APK Download
 
-- **Recommended (No package conflict, full unmodified app):** [Download GlassWhiteboard-fixed-v2.apk](https://github.com/samerco97866-wq/Glass-board/raw/apk-download/GlassWhiteboard-fixed-v2.apk)
+- **Latest (v1.0.1, color fix included, no package conflict):** [Download GlassWhiteboard-fixed-v2.apk](https://github.com/samerco97866-wq/Glass-board/raw/apk-download/GlassWhiteboard-fixed-v2.apk)
   - Package ID: `com.aistudio.glasswhiteboard.smzkwb.v2`
-  - Source commit: `dc09057`
-  - SHA-256: `189445d29ed8083f6130a1b2bcc2bf4a811fa8b6aab5b7d77387fd14e8f408c7`
-- **Original Package ID (`com.aistudio.glasswhiteboard.smzkwb`):** [Download GlassWhiteboard-fixed-debug.apk](https://github.com/samerco97866-wq/Glass-board/raw/apk-download/GlassWhiteboard-fixed-debug.apk)
+  - Version: `1.0.1` (`versionCode 2`)
+  - Source commit: `5761111`
+  - SHA-256: `436e5772b5e97abf2d81b54228d09b58a768818722eb8ed31e8f8b74516056ea`
+  - Updates directly over the previous `v2` APK without losing data.
