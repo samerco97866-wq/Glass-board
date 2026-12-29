@@ -233,7 +233,7 @@ class RegionVideoExporter(private val context: Context) {
             val fps = if (totalDurationMs <= 180_000L) 30 else 24
 
             // Strictly lock exported video to exact 1920 x 1080 (1080p) — never downgrade below 1080p
-            val (createdEncoder, createdSurface, outWidth, outHeight) = createAndStartExact1080pEncoder(fps)
+            val (createdEncoder, createdSurface, outWidth, outHeight, hasColorMetadata) = createAndStartExact1080pEncoder(fps)
             encoder = createdEncoder
             inputSurface = createdSurface
 
@@ -339,6 +339,9 @@ class RegionVideoExporter(private val context: Context) {
                                 }
                                 verifiedOutWidth = negotiatedSize.first
                                 verifiedOutHeight = negotiatedSize.second
+                            }
+                            if (hasColorMetadata) {
+                                ensureOutputColorMetadata(negotiatedFormat)
                             }
                             videoTrackIndex = activeMuxer.addTrack(negotiatedFormat)
                             primaryAudioFormat?.let { fmt ->
@@ -749,7 +752,7 @@ class RegionVideoExporter(private val context: Context) {
 
             // 2. Lock exported video to exact 1920 x 1080 (Full HD 1080p)
             val fps = if (totalDurationMs <= 180_000L) 30 else 24
-            val (createdEncoder, createdSurface, outWidth, outHeight) = createAndStartExact1080pEncoder(fps)
+            val (createdEncoder, createdSurface, outWidth, outHeight, hasColorMetadata) = createAndStartExact1080pEncoder(fps)
             encoder = createdEncoder
             inputSurface = createdSurface
 
@@ -928,6 +931,9 @@ class RegionVideoExporter(private val context: Context) {
                                 }
                                 verifiedOutWidth = negotiatedSize.first
                                 verifiedOutHeight = negotiatedSize.second
+                            }
+                            if (hasColorMetadata) {
+                                ensureOutputColorMetadata(negotiatedFormat)
                             }
                             videoTrackIndex = activeMuxer.addTrack(negotiatedFormat)
                             audioTrackIndex = runCatching { activeMuxer.addTrack(preparedAudio.audioFormat) }.getOrDefault(-1)
@@ -1210,7 +1216,8 @@ class RegionVideoExporter(private val context: Context) {
         val codec: MediaCodec,
         val inputSurface: android.view.Surface,
         val width: Int,
-        val height: Int
+        val height: Int,
+        val hasColorMetadata: Boolean
     )
 
     /**
@@ -1273,47 +1280,55 @@ class RegionVideoExporter(private val context: Context) {
                             } else {
                                 MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                             }
-                            val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, targetW, targetH).apply {
-                                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                                // 1-second GOP keeps fine text/edges crisp and prevents bitrate collapse on static board frames
-                                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, EXPORT_VIDEO_I_FRAME_INTERVAL_SEC)
-                                if (bitrateMode != null) {
-                                    setInteger(MediaFormat.KEY_BITRATE_MODE, bitrateMode)
-                                }
-                                if (profile != null) {
-                                    setInteger(MediaFormat.KEY_PROFILE, profile)
-                                    if (level != null) {
-                                        setInteger(MediaFormat.KEY_LEVEL, level)
+                            fun buildFormat(includePriority: Boolean, includeColorMetadata: Boolean): MediaFormat {
+                                return MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, targetW, targetH).apply {
+                                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                                    setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                                    // 1-second GOP keeps fine text/edges crisp and prevents bitrate collapse on static board frames
+                                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, EXPORT_VIDEO_I_FRAME_INTERVAL_SEC)
+                                    if (bitrateMode != null) {
+                                        setInteger(MediaFormat.KEY_BITRATE_MODE, bitrateMode)
+                                    }
+                                    if (profile != null) {
+                                        setInteger(MediaFormat.KEY_PROFILE, profile)
+                                        if (level != null) {
+                                            setInteger(MediaFormat.KEY_LEVEL, level)
+                                        }
+                                    }
+                                    if (includeColorMetadata) {
+                                        applyExportVideoColorMetadata(this)
+                                    }
+                                    if (includePriority && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                        // Non-realtime (1) lets offline export spend full quality/rate-control budget
+                                        setInteger(MediaFormat.KEY_PRIORITY, 1)
                                     }
                                 }
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                    // Non-realtime (1) lets offline export spend full quality/rate-control budget
-                                    setInteger(MediaFormat.KEY_PRIORITY, 1)
+                            }
+                            val configureAttempts = listOf(
+                                true to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N),
+                                false to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N),
+                                false to false
+                            ).distinct()
+                            var configuredWithColorMetadata = false
+                            var lastConfigError: Exception? = null
+                            for ((withPriority, withColor) in configureAttempts) {
+                                try {
+                                    codec.configure(
+                                        buildFormat(includePriority = withPriority, includeColorMetadata = withColor),
+                                        null,
+                                        null,
+                                        MediaCodec.CONFIGURE_FLAG_ENCODE
+                                    )
+                                    configuredWithColorMetadata = withColor
+                                    lastConfigError = null
+                                    break
+                                } catch (e: Exception) {
+                                    lastConfigError = e
                                 }
                             }
-                            try {
-                                codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                            } catch (priorityErr: Exception) {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && fmt.containsKey(MediaFormat.KEY_PRIORITY)) {
-                                    runCatching {
-                                        val cleanFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, targetW, targetH).apply {
-                                            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                                            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                                            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                                            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, EXPORT_VIDEO_I_FRAME_INTERVAL_SEC)
-                                            if (bitrateMode != null) setInteger(MediaFormat.KEY_BITRATE_MODE, bitrateMode)
-                                            if (profile != null) {
-                                                setInteger(MediaFormat.KEY_PROFILE, profile)
-                                                if (level != null) setInteger(MediaFormat.KEY_LEVEL, level)
-                                            }
-                                        }
-                                        codec.configure(cleanFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                                    }.getOrElse { throw priorityErr }
-                                } else {
-                                    throw priorityErr
-                                }
+                            if (lastConfigError != null) {
+                                throw lastConfigError
                             }
                             surface = codec.createInputSurface()
                             codec.start()
@@ -1323,7 +1338,7 @@ class RegionVideoExporter(private val context: Context) {
                                     putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate)
                                 })
                             }
-                            return StartedEncoder(codec, surface, targetW, targetH)
+                            return StartedEncoder(codec, surface, targetW, targetH, configuredWithColorMetadata)
                         } catch (e: Exception) {
                             runCatching { surface?.release() }
                             runCatching { codec?.release() }
@@ -1929,5 +1944,27 @@ internal fun buildVideoTimelineSegments(
         val seg = VideoTimelineSegment(item = item, startMs = cursor, endMs = cursor + dur, durationMs = dur)
         cursor += dur
         seg
+    }
+}
+
+internal fun applyExportVideoColorMetadata(format: MediaFormat) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+        format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+    }
+}
+
+internal fun ensureOutputColorMetadata(format: MediaFormat) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        if (!format.containsKey(MediaFormat.KEY_COLOR_STANDARD)) {
+            format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+        }
+        if (!format.containsKey(MediaFormat.KEY_COLOR_RANGE)) {
+            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+        }
+        if (!format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+            format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+        }
     }
 }

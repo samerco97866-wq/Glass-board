@@ -3165,4 +3165,77 @@ class GlassWhiteboardRobolectricTest {
         assertTrue(out[2] > 30_000)
         assertTrue(out[4] < -30_000)
     }
+
+    @Test
+    fun videoExport_appliesBt709SdrColorMetadata_andDetectsHdrTransfers() {
+        val outFmt = android.media.MediaFormat.createVideoFormat(
+            android.media.MediaFormat.MIMETYPE_VIDEO_AVC,
+            1920,
+            1080
+        )
+        com.example.services.applyExportVideoColorMetadata(outFmt)
+        assertEquals(
+            android.media.MediaFormat.COLOR_STANDARD_BT709,
+            outFmt.getInteger(android.media.MediaFormat.KEY_COLOR_STANDARD)
+        )
+        assertEquals(
+            android.media.MediaFormat.COLOR_RANGE_LIMITED,
+            outFmt.getInteger(android.media.MediaFormat.KEY_COLOR_RANGE)
+        )
+        assertEquals(
+            android.media.MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
+            outFmt.getInteger(android.media.MediaFormat.KEY_COLOR_TRANSFER)
+        )
+
+        val partialFmt = android.media.MediaFormat.createVideoFormat(
+            android.media.MediaFormat.MIMETYPE_VIDEO_AVC,
+            1920,
+            1080
+        )
+        partialFmt.setInteger(
+            android.media.MediaFormat.KEY_COLOR_RANGE,
+            android.media.MediaFormat.COLOR_RANGE_FULL
+        )
+        com.example.services.ensureOutputColorMetadata(partialFmt)
+        assertEquals(
+            android.media.MediaFormat.COLOR_STANDARD_BT709,
+            partialFmt.getInteger(android.media.MediaFormat.KEY_COLOR_STANDARD)
+        )
+        assertEquals(
+            android.media.MediaFormat.COLOR_RANGE_FULL,
+            partialFmt.getInteger(android.media.MediaFormat.KEY_COLOR_RANGE)
+        )
+        assertEquals(
+            android.media.MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
+            partialFmt.getInteger(android.media.MediaFormat.KEY_COLOR_TRANSFER)
+        )
+
+        val sdrFmt = android.media.MediaFormat.createVideoFormat(
+            android.media.MediaFormat.MIMETYPE_VIDEO_AVC, 1920, 1080
+        ).apply {
+            setInteger(
+                android.media.MediaFormat.KEY_COLOR_TRANSFER,
+                android.media.MediaFormat.COLOR_TRANSFER_SDR_VIDEO
+            )
+        }
+        val pqFmt = android.media.MediaFormat.createVideoFormat(
+            android.media.MediaFormat.MIMETYPE_VIDEO_HEVC, 1920, 1080
+        ).apply {
+            setInteger(
+                android.media.MediaFormat.KEY_COLOR_TRANSFER,
+                android.media.MediaFormat.COLOR_TRANSFER_ST2084
+            )
+        }
+        val hlgFmt = android.media.MediaFormat.createVideoFormat(
+            android.media.MediaFormat.MIMETYPE_VIDEO_HEVC, 1920, 1080
+        ).apply {
+            setInteger(
+                android.media.MediaFormat.KEY_COLOR_TRANSFER,
+                android.media.MediaFormat.COLOR_TRANSFER_HLG
+            )
+        }
+        assertFalse(com.example.services.isHdrColorTransfer(sdrFmt))
+        assertTrue(com.example.services.isHdrColorTransfer(pqFmt))
+        assertTrue(com.example.services.isHdrColorTransfer(hlgFmt))
+    }
 }

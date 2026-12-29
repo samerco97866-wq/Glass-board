@@ -802,19 +802,41 @@ internal class SequentialVideoDecoder(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !format.containsKey(MediaFormat.KEY_PRIORITY)) {
             runCatching { format.setInteger(MediaFormat.KEY_PRIORITY, 1) }
         }
-        // First try default (hardware-accelerated) decoder for blazing speed.
-        // If all hardware decoder slots are occupied by live MediaPlayer playback on a budget SoC
-        // (either configure() or start() may fail), automatically fall back to a dedicated software decoder.
-        runCatching {
-            val codec = MediaCodec.createDecoderByType(mime)
+        val requestedSdrToneMap = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isHdrColorTransfer(format)
+        if (requestedSdrToneMap) {
+            runCatching {
+                format.setInteger(
+                    MediaFormat.KEY_COLOR_TRANSFER_REQUEST,
+                    MediaFormat.COLOR_TRANSFER_SDR_VIDEO
+                )
+            }
+        }
+
+        fun tryStart(codec: MediaCodec): MediaCodec {
             try {
-                codec.configure(format, surface, null, 0)
+                try {
+                    codec.configure(format, surface, null, 0)
+                } catch (e: Exception) {
+                    if (requestedSdrToneMap && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        format.removeKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST)
+                        codec.configure(format, surface, null, 0)
+                    } else {
+                        throw e
+                    }
+                }
                 codec.start()
                 return codec
             } catch (e: Exception) {
                 runCatching { codec.release() }
                 throw e
             }
+        }
+
+        // First try default (hardware-accelerated) decoder for blazing speed.
+        // If all hardware decoder slots are occupied by live MediaPlayer playback on a budget SoC
+        // (either configure() or start() may fail), automatically fall back to a dedicated software decoder.
+        runCatching {
+            return tryStart(MediaCodec.createDecoderByType(mime))
         }
 
         val codecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)
@@ -826,15 +848,7 @@ internal class SequentialVideoDecoder(
                 info.name.startsWith("OMX.google.", ignoreCase = true)
             if (!isSoftware) continue
             runCatching {
-                val codec = MediaCodec.createByCodecName(info.name)
-                try {
-                    codec.configure(format, surface, null, 0)
-                    codec.start()
-                    return codec
-                } catch (e: Exception) {
-                    runCatching { codec.release() }
-                    throw e
-                }
+                return tryStart(MediaCodec.createByCodecName(info.name))
             }
         }
         throw IOException("تعذر تشغيل وحدة فك ترميز الفيديو")
@@ -969,4 +983,12 @@ internal class SequentialVideoDecoder(
         runCatching { extractor.release() }
         runCatching { handlerThread.quitSafely() }
     }
+}
+
+internal fun isHdrColorTransfer(format: MediaFormat): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+    if (!format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) return false
+    val transfer = runCatching { format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) }.getOrDefault(0)
+    return transfer == MediaFormat.COLOR_TRANSFER_ST2084 ||
+        transfer == MediaFormat.COLOR_TRANSFER_HLG
 }
