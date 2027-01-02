@@ -400,8 +400,12 @@ class AudioRecorderPlayer(
         playbackJob = null
         val player = canvasPlayer
         canvasPlayer = null
-        runCatching { player?.stop() }
-        runCatching { player?.release() }
+        if (player != null) {
+            kotlin.concurrent.thread(name = "audio-canvas-release") {
+                runCatching { player.stop() }
+                runCatching { player.release() }
+            }
+        }
         _canvasPlayback.value = CanvasAudioPlaybackState()
     }
 

@@ -53,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -86,55 +87,59 @@ fun GlassBackdrop(
             .fillMaxSize()
             .background(Brush.linearGradient(listOf(start, end)))
     ) {
-        // Multi-layered luminous aurora orbs + diagonal glass prism sheen for rich refraction
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            if (w <= 0f || h <= 0f) return@Canvas
-            val orbAlphaPrimary = if (tokens.isDark) 0.28f else 0.24f
-            val orbAlphaSecondary = if (tokens.isDark) 0.24f else 0.20f
-            val orbAlphaTertiary = if (tokens.isDark) 0.20f else 0.18f
+        // Multi-layered luminous aurora orbs + diagonal glass prism sheen cached per size/theme
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    if (w <= 0f || h <= 0f) {
+                        return@drawWithCache onDrawBehind {}
+                    }
+                    val maxDim = size.maxDimension
+                    val orbAlphaPrimary = if (tokens.isDark) 0.28f else 0.24f
+                    val orbAlphaSecondary = if (tokens.isDark) 0.24f else 0.20f
+                    val orbAlphaTertiary = if (tokens.isDark) 0.20f else 0.18f
 
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.primary.copy(alpha = orbAlphaPrimary), Color.Transparent),
-                    center = Offset(w * 0.84f, h * 0.14f),
-                    radius = size.maxDimension * 0.52f
-                ),
-                center = Offset(w * 0.84f, h * 0.14f),
-                radius = size.maxDimension * 0.52f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.secondary.copy(alpha = orbAlphaSecondary), Color.Transparent),
-                    center = Offset(w * 0.14f, h * 0.84f),
-                    radius = size.maxDimension * 0.54f
-                ),
-                center = Offset(w * 0.14f, h * 0.84f),
-                radius = size.maxDimension * 0.54f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.tertiary.copy(alpha = orbAlphaTertiary), Color.Transparent),
-                    center = Offset(w * 0.52f, h * 0.48f),
-                    radius = size.maxDimension * 0.44f
-                ),
-                center = Offset(w * 0.52f, h * 0.48f),
-                radius = size.maxDimension * 0.44f
-            )
-            // Subtle glossy diagonal light beam
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color.White.copy(alpha = if (tokens.isDark) 0.04f else 0.16f),
-                        Color.Transparent
-                    ),
-                    start = Offset(0f, h * 0.1f),
-                    end = Offset(w, h * 0.75f)
-                )
-            )
-        }
+                    val center1 = Offset(w * 0.84f, h * 0.14f)
+                    val radius1 = maxDim * 0.52f
+                    val brush1 = Brush.radialGradient(
+                        colors = listOf(palette.primary.copy(alpha = orbAlphaPrimary), Color.Transparent),
+                        center = center1,
+                        radius = radius1
+                    )
+                    val center2 = Offset(w * 0.14f, h * 0.84f)
+                    val radius2 = maxDim * 0.54f
+                    val brush2 = Brush.radialGradient(
+                        colors = listOf(palette.secondary.copy(alpha = orbAlphaSecondary), Color.Transparent),
+                        center = center2,
+                        radius = radius2
+                    )
+                    val center3 = Offset(w * 0.52f, h * 0.48f)
+                    val radius3 = maxDim * 0.44f
+                    val brush3 = Brush.radialGradient(
+                        colors = listOf(palette.tertiary.copy(alpha = orbAlphaTertiary), Color.Transparent),
+                        center = center3,
+                        radius = radius3
+                    )
+                    val beamBrush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = if (tokens.isDark) 0.04f else 0.16f),
+                            Color.Transparent
+                        ),
+                        start = Offset(0f, h * 0.1f),
+                        end = Offset(w, h * 0.75f)
+                    )
+                    onDrawBehind {
+                        drawCircle(brush = brush1, center = center1, radius = radius1)
+                        drawCircle(brush = brush2, center = center2, radius = radius2)
+                        drawCircle(brush = brush3, center = center3, radius = radius3)
+                        drawRect(brush = beamBrush)
+                    }
+                }
+        )
         content()
     }
 }
@@ -156,60 +161,72 @@ fun GlassCard(
     content: @Composable BoxScope.() -> Unit
 ) {
     val tokens = LocalGlassTokens.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (onClick != null && isPressed) 0.975f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "glass_card_press"
-    )
-
-    val topTint = if (tokens.isDark) {
-        if (elevated) Color(0xCC284857) else Color(0xAE203C49)
-    } else {
-        if (elevated) Color(0xEAFFFFFF) else Color(0xCEFFFFFF)
-    }
-    val bottomTint = if (tokens.isDark) {
-        if (elevated) Color(0xB319323E) else Color(0x94162C37)
-    } else {
-        if (elevated) Color(0xC2F1FAFC) else Color(0xA6E8F5F8)
-    }
-
-    val borderBrush = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = if (tokens.isDark) 0.52f else 0.95f),
-            tokens.palette.primary.copy(alpha = if (tokens.isDark) 0.25f else 0.22f),
-            Color.White.copy(alpha = if (tokens.isDark) 0.16f else 0.55f)
+    val interactionSource = if (onClick != null) remember { MutableInteractionSource() } else null
+    val scaleModifier = if (interactionSource != null) {
+        val isPressed by interactionSource.collectIsPressedAsState()
+        val scale by animateFloatAsState(
+            targetValue = if (isPressed) 0.975f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            label = "glass_card_press"
         )
-    )
+        Modifier.scale(scale)
+    } else {
+        Modifier
+    }
+
+    val isDark = tokens.isDark
+    val primaryColor = tokens.palette.primary
+    val bgBrush = remember(isDark, elevated) {
+        val topTint = if (isDark) {
+            if (elevated) Color(0xCC284857) else Color(0xAE203C49)
+        } else {
+            if (elevated) Color(0xEAFFFFFF) else Color(0xCEFFFFFF)
+        }
+        val bottomTint = if (isDark) {
+            if (elevated) Color(0xB319323E) else Color(0x94162C37)
+        } else {
+            if (elevated) Color(0xC2F1FAFC) else Color(0xA6E8F5F8)
+        }
+        Brush.verticalGradient(listOf(topTint, bottomTint))
+    }
+
+    val borderBrush = remember(isDark, primaryColor) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (isDark) 0.52f else 0.95f),
+                primaryColor.copy(alpha = if (isDark) 0.25f else 0.22f),
+                Color.White.copy(alpha = if (isDark) 0.16f else 0.55f)
+            )
+        )
+    }
 
     val baseMod = modifier
-        .scale(scale)
+        .then(scaleModifier)
         .shadow(
             elevation = elevation,
             shape = shape,
-            ambientColor = tokens.palette.primary.copy(alpha = 0.28f),
+            ambientColor = primaryColor.copy(alpha = 0.28f),
             spotColor = tokens.glassShadow
         )
         .clip(shape)
-        .background(Brush.verticalGradient(listOf(topTint, bottomTint)))
-        .drawBehind {
-            // Subtle inner top specular reflection strip
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (tokens.isDark) 0.14f else 0.55f),
-                        Color.Transparent
-                    ),
-                    startY = 0f,
-                    endY = size.height * 0.38f
+        .background(bgBrush)
+        .drawWithCache {
+            val specularBrush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (isDark) 0.14f else 0.55f),
+                    Color.Transparent
                 ),
-                cornerRadius = CornerRadius(24.dp.toPx())
+                startY = 0f,
+                endY = size.height * 0.38f
             )
+            val radius = CornerRadius(24.dp.toPx())
+            onDrawBehind {
+                drawRoundRect(brush = specularBrush, cornerRadius = radius)
+            }
         }
         .border(width = 1.4.dp, brush = borderBrush, shape = shape)
         .let { m ->
-            if (onClick != null) {
+            if (onClick != null && interactionSource != null) {
                 m.clickable(
                     interactionSource = interactionSource,
                     indication = androidx.compose.material3.ripple(),

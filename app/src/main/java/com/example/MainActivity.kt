@@ -142,7 +142,10 @@ class MainActivity : ComponentActivity() {
                 Box(modifier = Modifier.fillMaxSize()) {
                     AnimatedContent(
                         targetState = destination,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        transitionSpec = {
+                            (fadeIn(animationSpec = tween(140)) togetherWith fadeOut(animationSpec = tween(100)))
+                                .using(androidx.compose.animation.SizeTransform(clip = false))
+                        },
                         label = "app_navigation"
                     ) { dest ->
                         when (dest) {

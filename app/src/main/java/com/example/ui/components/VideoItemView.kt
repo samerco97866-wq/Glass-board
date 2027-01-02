@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -153,15 +154,25 @@ fun VideoItemView(
                     } else Modifier
                 )
         ) {
-            // Sharp poster frame underneath — removed once the first live video frame renders to stop full-frame overdraw
-            if (thumbFile != null && thumbExists && !(isPlaying && hasRenderedFirstFrame)) {
+            // Keep poster frame always mounted with alpha gating so pause/play toggles never blink
+            // while transitioning between the static thumbnail and the live TextureView.
+            if (thumbFile != null && thumbExists) {
                 val context = LocalContext.current
+                val posterCacheKey = "${thumbFile.path}|poster|$posterMaxPx"
+                val loadedPosterKeyRef = remember(thumbFile.path) { arrayOfNulls<String>(1) }
                 val posterRequest = remember(thumbFile.path, posterMaxPx) {
                     ImageRequest.Builder(context)
                         .data(thumbFile)
                         .size(posterMaxPx, posterMaxPx)
                         .precision(Precision.INEXACT)
                         .scale(Scale.FIT)
+                        .memoryCacheKey(posterCacheKey)
+                        .apply {
+                            val fallbackKey = loadedPosterKeyRef[0]
+                            if (fallbackKey != null && fallbackKey != posterCacheKey) {
+                                placeholderMemoryCacheKey(fallbackKey)
+                            }
+                        }
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .crossfade(false)
                         .build()
@@ -171,7 +182,12 @@ fun VideoItemView(
                     contentDescription = "فيديو",
                     contentScale = ContentScale.Fit,
                     filterQuality = FilterQuality.Medium,
-                    modifier = Modifier.fillMaxSize()
+                    onSuccess = { loadedPosterKeyRef[0] = posterCacheKey },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = if (isPlaying && hasRenderedFirstFrame) 0f else 1f
+                        }
                 )
             }
 
@@ -188,19 +204,21 @@ fun VideoItemView(
             fun releaseResources(reportFinalPosition: Boolean) {
                 if (isReleased.compareAndSet(false, true)) {
                     val mp = activePlayer
-                    if (reportFinalPosition && isPrepared && mp != null) {
-                        val posMs = runCatching { mp.currentPosition.toLong() }.getOrNull()
-                        if (posMs != null && posMs > 0L) {
-                            latestOnPositionChanged(posMs)
-                        }
-                    }
+                    val preparedNow = isPrepared
                     isPrepared = false
                     activePlayer = null
                     val surf = activeSurface
                     activeSurface = null
-                    runCatching { mp?.pause() }
-                    runCatching { mp?.setSurface(null) }
+                    // Run pause/setSurface(null)/stop/release completely off the UI thread so pause taps are instant
                     kotlin.concurrent.thread(name = "video-release") {
+                        if (reportFinalPosition && preparedNow && mp != null) {
+                            val posMs = runCatching { mp.currentPosition.toLong() }.getOrNull()
+                            if (posMs != null && posMs > 0L) {
+                                latestOnPositionChanged(posMs)
+                            }
+                        }
+                        runCatching { mp?.pause() }
+                        runCatching { mp?.setSurface(null) }
                         runCatching { mp?.stop() }
                         runCatching { mp?.release() }
                         runCatching { surf?.release() }
@@ -258,64 +276,85 @@ fun VideoItemView(
                                 if (isReleased.get()) return
                                 val surface = Surface(st)
                                 activeSurface = surface
-                                runCatching {
-                                    val mp = MediaPlayer().apply {
-                                        setDataSource(videoFile.absolutePath)
-                                        setSurface(surface)
-                                        isLooping = false
-                                        setOnVideoSizeChangedListener { _, videoW, videoH ->
-                                            if (isReleased.get()) return@setOnVideoSizeChangedListener
-                                            videoNativeWidth = videoW
-                                            videoNativeHeight = videoH
-                                            if (videoW > 0 && videoH > 0) {
-                                                liveVideoAspect = videoW.toFloat() / videoH.toFloat()
-                                            }
-                                            applyCenterFit(textureView, textureView.width, textureView.height, videoW, videoH)
-                                        }
-                                        setOnPreparedListener { player ->
-                                            if (!isReleased.get()) {
-                                                isPrepared = true
-                                                if (startSeekMs > 0L) {
-                                                    val durMs = runCatching { player.duration.toLong() }.getOrDefault(0L)
-                                                    val safeSeek = if (durMs > 500L) startSeekMs.coerceIn(0L, durMs - 250L) else startSeekMs
-                                                    runCatching {
-                                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                                            player.seekTo(safeSeek, MediaPlayer.SEEK_CLOSEST)
-                                                        } else {
-                                                            player.seekTo(safeSeek.toInt())
-                                                        }
+                                val targetPath = videoFile.absolutePath
+                                // Construct & setDataSource on a background thread so MP4 header parsing never stalls play taps
+                                kotlin.concurrent.thread(name = "video-prepare") {
+                                    if (isReleased.get()) {
+                                        runCatching { surface.release() }
+                                        return@thread
+                                    }
+                                    runCatching {
+                                        val mp = MediaPlayer().apply {
+                                            setDataSource(targetPath)
+                                            setSurface(surface)
+                                            isLooping = false
+                                            setOnVideoSizeChangedListener { _, videoW, videoH ->
+                                                if (isReleased.get()) return@setOnVideoSizeChangedListener
+                                                videoNativeWidth = videoW
+                                                videoNativeHeight = videoH
+                                                if (videoW > 0 && videoH > 0) {
+                                                    liveVideoAspect = videoW.toFloat() / videoH.toFloat()
+                                                }
+                                                textureView.post {
+                                                    if (!isReleased.get()) {
+                                                        applyCenterFit(textureView, textureView.width, textureView.height, videoW, videoH)
                                                     }
                                                 }
-                                                runCatching { player.start() }
-                                                    .onFailure {
+                                            }
+                                            setOnPreparedListener { player ->
+                                                if (!isReleased.get()) {
+                                                    isPrepared = true
+                                                    if (startSeekMs > 0L) {
+                                                        val durMs = runCatching { player.duration.toLong() }.getOrDefault(0L)
+                                                        val safeSeek = if (durMs > 500L) startSeekMs.coerceIn(0L, durMs - 250L) else startSeekMs
+                                                        runCatching {
+                                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                                player.seekTo(safeSeek, MediaPlayer.SEEK_CLOSEST)
+                                                            } else {
+                                                                player.seekTo(safeSeek.toInt())
+                                                            }
+                                                        }
+                                                    }
+                                                    runCatching { player.start() }
+                                                        .onFailure {
+                                                            textureView.post {
+                                                                releaseResources(reportFinalPosition = false)
+                                                                latestOnPlaybackEnded()
+                                                            }
+                                                        }
+                                                }
+                                            }
+                                            setOnCompletionListener {
+                                                if (!isReleased.get()) {
+                                                    textureView.post {
                                                         releaseResources(reportFinalPosition = false)
                                                         latestOnPlaybackEnded()
                                                     }
+                                                }
                                             }
-                                        }
-                                        setOnCompletionListener {
-                                            if (!isReleased.get()) {
-                                                releaseResources(reportFinalPosition = false)
-                                                latestOnPlaybackEnded()
+                                            setOnErrorListener { _, _, _ ->
+                                                if (!isReleased.get()) {
+                                                    textureView.post {
+                                                        releaseResources(reportFinalPosition = false)
+                                                        latestOnPlaybackEnded()
+                                                    }
+                                                }
+                                                true
                                             }
+                                            prepareAsync()
                                         }
-                                        setOnErrorListener { _, _, _ ->
-                                            if (!isReleased.get()) {
-                                                releaseResources(reportFinalPosition = false)
-                                                latestOnPlaybackEnded()
-                                            }
-                                            true
+                                        if (isReleased.get()) {
+                                            runCatching { mp.setSurface(null) }
+                                            runCatching { mp.release() }
+                                        } else {
+                                            activePlayer = mp
                                         }
-                                        prepareAsync()
+                                    }.onFailure {
+                                        textureView.post {
+                                            releaseResources(reportFinalPosition = false)
+                                            latestOnPlaybackEnded()
+                                        }
                                     }
-                                    if (isReleased.get()) {
-                                        runCatching { mp.release() }
-                                    } else {
-                                        activePlayer = mp
-                                    }
-                                }.onFailure {
-                                    releaseResources(reportFinalPosition = false)
-                                    latestOnPlaybackEnded()
                                 }
                             }
 

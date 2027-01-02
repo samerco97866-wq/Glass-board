@@ -68,8 +68,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +79,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
 import com.example.R
 import com.example.data.BoardEntity
 import com.example.data.BoardSummary
@@ -92,6 +98,11 @@ import com.example.ui.theme.LocalGlassTokens
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+
+private val BOARD_SUMMARY_DATE_FORMAT: ThreadLocal<DateFormat> = object : ThreadLocal<DateFormat>() {
+    override fun initialValue(): DateFormat =
+        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -791,19 +802,32 @@ private fun BoardSummaryCard(
 ) {
     val tokens = LocalGlassTokens.current
     val adaptive = LocalAdaptiveSpec.current
+    val context = LocalContext.current
     val board = summary.board
-    val coverFile = remember(board.coverImagePath) {
-        board.coverImagePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+    val coverPath = board.coverImagePath?.takeIf { it.isNotBlank() }
+    var coverLoadFailed by remember(coverPath) { mutableStateOf(false) }
+    val showCover = coverPath != null && !coverLoadFailed
+    val coverRequest = remember(coverPath) {
+        coverPath?.let { path ->
+            ImageRequest.Builder(context)
+                .data(File(path))
+                .size(560, 360)
+                .precision(Precision.INEXACT)
+                .scale(Scale.FILL)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .crossfade(false)
+                .build()
+        }
     }
 
     val dateStr = remember(board.updatedAt) {
-        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(board.updatedAt))
+        BOARD_SUMMARY_DATE_FORMAT.get()?.format(Date(board.updatedAt)).orEmpty()
     }
 
     GlassCard(
         elevated = true,
         shape = RoundedCornerShape(adaptive.cardCornerRadius),
-        elevation = 12.dp,
+        elevation = 10.dp,
         onClick = onOpen,
         modifier = Modifier
             .fillMaxWidth()
@@ -815,31 +839,34 @@ private fun BoardSummaryCard(
                 .padding(adaptive.cardPadding)
         ) {
             // Cover Image Preview Area with Quick Remove X Badge
+            val coverBgBrush = remember(tokens.palette.primary, tokens.palette.secondary, tokens.palette.tertiary) {
+                Brush.linearGradient(
+                    listOf(
+                        tokens.palette.primary.copy(alpha = 0.22f),
+                        tokens.palette.secondary.copy(alpha = 0.18f),
+                        tokens.palette.tertiary.copy(alpha = 0.20f)
+                    )
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(adaptive.boardCoverHeight)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                tokens.palette.primary.copy(alpha = 0.22f),
-                                tokens.palette.secondary.copy(alpha = 0.18f),
-                                tokens.palette.tertiary.copy(alpha = 0.20f)
-                            )
-                        )
-                    )
+                    .background(coverBgBrush)
                     .border(
                         1.dp,
                         Color.White.copy(alpha = if (tokens.isDark) 0.22f else 0.75f),
                         RoundedCornerShape(18.dp)
                     )
             ) {
-                if (coverFile != null) {
+                if (showCover && coverRequest != null) {
                     AsyncImage(
-                        model = coverFile,
+                        model = coverRequest,
                         contentDescription = "غلاف ${board.title}",
                         contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.Medium,
+                        onError = { coverLoadFailed = true },
                         modifier = Modifier.fillMaxSize()
                     )
 

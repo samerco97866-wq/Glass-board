@@ -3253,6 +3253,8 @@ private fun CanvasBoardItemNode(
                         ) {
                             if (mediaFile != null) {
                                 val context = LocalContext.current
+                                val currentCacheKey = "${mediaFile.path}|$imageDecodeCapPx"
+                                val loadedCacheKeyRef = remember(mediaFile.path) { arrayOfNulls<String>(1) }
                                 val request = remember(mediaFile.path, imageDecodeCapPx) {
                                     ImageRequest.Builder(context)
                                         .data(mediaFile)
@@ -3260,6 +3262,13 @@ private fun CanvasBoardItemNode(
                                         .size(imageDecodeCapPx, imageDecodeCapPx)
                                         .precision(Precision.INEXACT)
                                         .scale(Scale.FIT)
+                                        .memoryCacheKey(currentCacheKey)
+                                        .apply {
+                                            val fallbackKey = loadedCacheKeyRef[0]
+                                            if (fallbackKey != null && fallbackKey != currentCacheKey) {
+                                                placeholderMemoryCacheKey(fallbackKey)
+                                            }
+                                        }
                                         .memoryCachePolicy(CachePolicy.ENABLED)
                                         .crossfade(false)
                                         .build()
@@ -3269,6 +3278,7 @@ private fun CanvasBoardItemNode(
                                     contentDescription = item.title,
                                     contentScale = ContentScale.Fit,
                                     filterQuality = FilterQuality.Medium,
+                                    onSuccess = { loadedCacheKeyRef[0] = currentCacheKey },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
