@@ -182,7 +182,7 @@ fun PaperNoteCard(
     val shape = noteShapeForDesign(design)
 
     Box(modifier = modifier) {
-        // 3D underlying lift / paper-stack shadow layer
+        // 3D underlying lift / paper-stack layer (no HWUI elevation shadow to avoid drag trails)
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -191,23 +191,16 @@ fun PaperNoteCard(
                     start = if (isSticky) 5.dp else 3.dp,
                     end = if (isSticky) 2.dp else 0.dp
                 )
-                .shadow(
-                    elevation = if (isSelected) 22.dp else 14.dp,
-                    shape = shape,
-                    ambientColor = design.accent.copy(alpha = 0.28f),
-                    spotColor = tokens.glassShadow
-                )
                 .background(paperBottom.copy(alpha = 0.72f), shape)
         )
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .shadow(
-                    elevation = if (isSelected) 22.dp else 14.dp,
+                .canvasCardShadow(
                     shape = shape,
-                    ambientColor = design.accent.copy(alpha = 0.30f),
-                    spotColor = tokens.glassShadow
+                    color = tokens.glassShadow,
+                    isSelected = isSelected
                 )
                 .clip(shape)
                 .background(

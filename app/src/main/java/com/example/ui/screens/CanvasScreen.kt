@@ -200,6 +200,7 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassCircleIconButton
 import com.example.ui.components.PaperNoteCard
 import com.example.ui.components.VideoItemView
+import com.example.ui.components.canvasCardShadow
 import com.example.ui.theme.LocalAdaptiveSpec
 import com.example.ui.theme.LocalGlassTokens
 import java.io.File
@@ -951,6 +952,7 @@ fun CanvasScreen(
                                             val finalY = base.y + delta.y
                                             optimisticPositions[id] = Offset(finalX, finalY)
                                             latestOnPersistPosition(id, finalX, finalY)
+                                            hostView.postInvalidateOnAnimation()
                                         }
                                     }
                                     draggedItemId = null
@@ -3234,10 +3236,10 @@ private fun CanvasBoardItemNode(
                         Box(
                             modifier = Modifier
                                 .size(width = fitW, height = fitH)
-                                .shadow(
-                                    elevation = if (isSelected) 22.dp else 12.dp,
+                                .canvasCardShadow(
                                     shape = shape,
-                                    ambientColor = tokens.glassShadow
+                                    color = tokens.glassShadow,
+                                    isSelected = isSelected
                                 )
                                 .clip(shape)
                                 .then(
@@ -3291,7 +3293,7 @@ private fun CanvasBoardItemNode(
                     }
                 }
 
-                // Frameless video card — shows 100% of the original video frame with zero corner cropping, bars, or padding
+                // Frameless soft-rounded video card — minimal 5dp radius mirrors image items
                 BoardItemType.VIDEO -> {
                     VideoItemView(
                         mediaPath = item.mediaPath,
@@ -3327,11 +3329,10 @@ private fun CanvasBoardItemNode(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .shadow(
-                                elevation = if (isSelected) 24.dp else 15.dp,
+                            .canvasCardShadow(
                                 shape = shape,
-                                ambientColor = tokens.palette.secondary.copy(alpha = 0.34f),
-                                spotColor = tokens.palette.primary.copy(alpha = 0.30f)
+                                color = tokens.glassShadow,
+                                isSelected = isSelected
                             )
                             .clip(shape)
                             .background(
@@ -3602,11 +3603,10 @@ private fun CanvasBoardItemNode(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .shadow(
-                                elevation = if (isSelected) 24.dp else 15.dp,
+                            .canvasCardShadow(
                                 shape = shape,
-                                ambientColor = tokens.palette.tertiary.copy(alpha = 0.36f),
-                                spotColor = tokens.palette.primary.copy(alpha = 0.28f)
+                                color = tokens.glassShadow,
+                                isSelected = isSelected
                             )
                             .clip(shape)
                             .background(

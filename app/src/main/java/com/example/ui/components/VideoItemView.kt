@@ -27,7 +27,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -68,7 +67,6 @@ fun VideoItemView(
 ) {
     val tokens = LocalGlassTokens.current
     val shape = RoundedCornerShape(5.dp)
-    val shadowShape = shape
     val latestOnPlaybackEnded by rememberUpdatedState(onPlaybackEnded)
     val latestOnPositionChanged by rememberUpdatedState(onPositionChanged)
 
@@ -131,19 +129,14 @@ fun VideoItemView(
         }
         var hasRenderedFirstFrame by remember(isPlaying, mediaPath) { mutableStateOf(false) }
 
-        // Static drop shadow on a sibling layer so HWUI never re-rasterizes it around a live TextureView
         Box(
             modifier = Modifier
                 .size(width = fitW, height = fitH)
-                .shadow(
-                    elevation = if (isSelected) 22.dp else 12.dp,
-                    shape = shadowShape,
-                    ambientColor = tokens.glassShadow
+                .canvasCardShadow(
+                    shape = shape,
+                    color = tokens.glassShadow,
+                    isSelected = isSelected
                 )
-        )
-        Box(
-            modifier = Modifier
-                .size(width = fitW, height = fitH)
                 .clip(shape)
                 .then(
                     if (isSelected) {

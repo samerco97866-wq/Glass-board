@@ -62,6 +62,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -141,6 +143,43 @@ fun GlassBackdrop(
                 }
         )
         content()
+    }
+}
+
+/**
+ * Renders a soft, local drop shadow directly into the composable's draw pass using [drawOutline]
+ * instead of HWUI's window-space elevation shadow (`Modifier.shadow`).
+ *
+ * Inside `graphicsLayer { translationX/translationY }` canvas nodes, Android's HWUI elevation
+ * shadows can lag or leave a trailing ghost behind dragged items; drawing the shadow in the
+ * node's own coordinate space keeps it locked pixel-for-pixel to the card during drag, pan, and zoom.
+ */
+fun Modifier.canvasCardShadow(
+    shape: Shape,
+    color: Color,
+    isSelected: Boolean = false
+): Modifier = drawBehind {
+    if (size.width <= 0f || size.height <= 0f || color.alpha <= 0f) return@drawBehind
+    val baseAlpha = (color.alpha * if (isSelected) 0.58f else 0.42f).coerceIn(0f, 0.32f)
+    val layers = if (isSelected) {
+        arrayOf(
+            Triple(6.dp.toPx(), 10.dp.toPx(), baseAlpha * 0.42f),
+            Triple(3.dp.toPx(), 5.dp.toPx(), baseAlpha * 0.62f),
+            Triple(1.dp.toPx(), 2.dp.toPx(), baseAlpha * 0.85f)
+        )
+    } else {
+        arrayOf(
+            Triple(4.dp.toPx(), 6.dp.toPx(), baseAlpha * 0.45f),
+            Triple(1.5.dp.toPx(), 2.5.dp.toPx(), baseAlpha * 0.78f)
+        )
+    }
+    for ((spread, offsetY, alpha) in layers) {
+        val w = size.width + spread * 2f
+        val h = size.height + spread * 2f
+        val outline = shape.createOutline(Size(w, h), layoutDirection, this)
+        translate(left = -spread, top = offsetY - spread) {
+            drawOutline(outline = outline, color = color.copy(alpha = alpha))
+        }
     }
 }
 
