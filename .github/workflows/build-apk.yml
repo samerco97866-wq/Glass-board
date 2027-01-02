@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,7 +24,13 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Generate debug keystore
+      - name: Cache debug keystore for consistent updates
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: debug-keystore-v1
+
+      - name: Generate debug keystore if missing
         run: |
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v -keystore debug.keystore -storepass android \
@@ -32,11 +41,23 @@ jobs:
       - name: Build debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug -PappIdSuffix=.updated --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk GlassBoard-debug.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: GlassBoard-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: GlassBoard-debug.apk
           retention-days: 30
+
+      - name: Publish direct APK download release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Glass Board (Latest APK)
+          body: |
+            نسخة محدثة من تطبيق Glass Board (مع حواف ناعمة `5dp`/`6f` وإصلاح ظل السحب).
+            تم بناء هذه النسخة بمعرّف حزمة منفصل (`.updated`) لتُثبَّت بدون تعارض مع النسخة القديمة المثبتة على الهاتف.
+          files: GlassBoard-debug.apk
+          make_latest: true
