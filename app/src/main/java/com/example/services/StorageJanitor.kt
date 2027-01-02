@@ -27,7 +27,10 @@ object StorageJanitor {
 
         File(context.filesDir, "boards").walkBottomUp()
             .filter { it.isFile && now - it.lastModified() > 7 * DAY_MS }
-            .filter { it.name.removeSuffix(".thumb.jpg") !in used }
+            .filter {
+                val baseName = it.name.removeSuffix(".thumb.jpg").removeSuffix(".preview.jpg")
+                baseName !in used
+            }
             .forEach { it.delete() }
     }
 }

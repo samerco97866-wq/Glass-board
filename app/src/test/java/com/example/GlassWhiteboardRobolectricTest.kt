@@ -3290,7 +3290,7 @@ class GlassWhiteboardRobolectricTest {
 
     @Test
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
-    fun drawImageItem_preservesAllFourCornersWithoutCropping() {
+    fun drawImageItem_usesMinimalSoftCornersPreservingEdgePixels() {
         val outBmp = Bitmap.createBitmap(300, 200, Bitmap.Config.ARGB_8888).apply {
             eraseColor(android.graphics.Color.WHITE)
         }
@@ -3310,10 +3310,13 @@ class GlassWhiteboardRobolectricTest {
             titleTypeface = android.graphics.Typeface.DEFAULT
         )
         val expected = android.graphics.Color.rgb(20, 120, 180)
-        assertEquals(expected, outBmp.getPixel(50, 50))
-        assertEquals(expected, outBmp.getPixel(249, 50))
-        assertEquals(expected, outBmp.getPixel(50, 149))
-        assertEquals(expected, outBmp.getPixel(249, 149))
+        // Pixels just past the minimal 6f soft corner radius must remain 100% uncropped
+        assertEquals(expected, outBmp.getPixel(57, 50))
+        assertEquals(expected, outBmp.getPixel(50, 57))
+        assertEquals(expected, outBmp.getPixel(242, 50))
+        assertEquals(expected, outBmp.getPixel(249, 57))
+        assertEquals(expected, outBmp.getPixel(57, 149))
+        assertEquals(expected, outBmp.getPixel(242, 149))
         srcBmp.recycle()
         outBmp.recycle()
     }

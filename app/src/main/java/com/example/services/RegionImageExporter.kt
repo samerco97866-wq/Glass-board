@@ -650,14 +650,19 @@ class RegionImageExporter(private val context: Context) {
         val left = rect.centerX() - drawW / 2f
         val top = rect.centerY() - drawH / 2f
         val fitRect = RectF(left, top, left + drawW, top + drawH)
-        drawCardShadow(canvas, fitRect, 3f)
+        val cornerRadius = min(6f, min(drawW, drawH) * 0.5f)
+        drawCardShadow(canvas, fitRect, cornerRadius)
 
+        val clipPath = Path().apply { addRoundRect(fitRect, cornerRadius, cornerRadius, Path.Direction.CW) }
+        canvas.save()
+        canvas.clipPath(clipPath)
         canvas.drawBitmap(
             bitmap,
             null,
             fitRect,
             Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
         )
+        canvas.restore()
     }
 
     internal fun drawAudioItem(

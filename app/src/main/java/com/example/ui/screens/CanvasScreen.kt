@@ -3209,9 +3209,9 @@ private fun CanvasBoardItemNode(
                     )
                 }
 
-                // Frameless photo card — shows 100% of the original image with zero corner cropping, bars, or padding
+                // Frameless soft-rounded photo card — minimal 5dp radius keeps corners smooth with ~83% less occlusion than 12dp
                 BoardItemType.IMAGE -> {
-                    val shape = androidx.compose.ui.graphics.RectangleShape
+                    val shape = RoundedCornerShape(5.dp)
                     val mediaPath = item.mediaPath?.takeIf { it.isNotBlank() }
                     val mediaFile = remember(mediaPath) { mediaPath?.let(::File) }
                     val naturalAspect = mediaPath?.let { MediaStorageManager.peekCachedImageAspect(it, readExif = true) }
@@ -3236,8 +3236,7 @@ private fun CanvasBoardItemNode(
                                 .size(width = fitW, height = fitH)
                                 .shadow(
                                     elevation = if (isSelected) 22.dp else 12.dp,
-                                    shape = RoundedCornerShape(3.dp),
-                                    clip = false,
+                                    shape = shape,
                                     ambientColor = tokens.glassShadow
                                 )
                                 .clip(shape)
@@ -3253,11 +3252,17 @@ private fun CanvasBoardItemNode(
                         ) {
                             if (mediaFile != null) {
                                 val context = LocalContext.current
+                                val previewPath = if (imageDecodeCapPx <= 1280) {
+                                    MediaStorageManager.peekCachedImagePreviewPath(mediaFile.path)
+                                } else null
+                                val activeFile = remember(mediaFile.path, previewPath) {
+                                    if (previewPath != null) File(previewPath) else mediaFile
+                                }
                                 val currentCacheKey = "${mediaFile.path}|$imageDecodeCapPx"
                                 val loadedCacheKeyRef = remember(mediaFile.path) { arrayOfNulls<String>(1) }
-                                val request = remember(mediaFile.path, imageDecodeCapPx) {
+                                val request = remember(activeFile.path, imageDecodeCapPx) {
                                     ImageRequest.Builder(context)
-                                        .data(mediaFile)
+                                        .data(activeFile)
                                         // Right-sized card resolution (768-1280px normal, 2048px selected) avoids 64 MB 4K texture stalls
                                         .size(imageDecodeCapPx, imageDecodeCapPx)
                                         .precision(Precision.INEXACT)

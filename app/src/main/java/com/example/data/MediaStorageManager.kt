@@ -26,13 +26,99 @@ class MediaStorageManager(private val context: Context) {
         const val MAX_VIDEO_DURATION_MS = 5 * 60 * 1000L // 5 minutes
         private const val VIDEO_DURATION_TOLERANCE_MS = 1_500L
         private const val STREAM_BUFFER_BYTES = 256 * 1024
-        private const val MAX_THUMB_DIM_PX = 1920
+        private const val MAX_THUMB_DIM_PX = 1280
+        private const val MAX_IMAGE_PREVIEW_DIM_PX = 1280
+        private const val PREVIEW_MIN_BYTES = 350L * 1024L
         private const val MIN_HEADROOM_BYTES = 2L * 1024L * 1024L
 
         private val mediaAspectCache = ConcurrentHashMap<String, Float>()
         private val mediaAspectByPathCache = ConcurrentHashMap<String, Float>()
+        private val imagePreviewPathCache = ConcurrentHashMap<String, String>()
 
         fun thumbnailPathForVideo(videoPath: String): String = "$videoPath.thumb.jpg"
+
+        fun previewPathForImage(imagePath: String): String = "$imagePath.preview.jpg"
+
+        /**
+         * Zero-I/O lookup for a pre-generated lightweight image preview path.
+         * Returns null if no preview is cached (caller falls back to original file).
+         */
+        fun peekCachedImagePreviewPath(imagePath: String): String? =
+            imagePreviewPathCache[imagePath]?.takeIf { it.isNotEmpty() }
+
+        /**
+         * Creates a lightweight max-1280px JPEG display preview alongside large opaque images so
+         * entering a board renders high-res photos almost instantaneously while keeping the full-res
+         * original untouched for exports and zooming.
+         */
+        fun ensureImagePreview(imagePath: String): String? {
+            imagePreviewPathCache[imagePath]?.let { cached ->
+                return cached.takeIf { it.isNotEmpty() }
+            }
+            return runCatching {
+                val src = File(imagePath)
+                if (!src.exists() || src.length() == 0L) return null
+                val preview = File(previewPathForImage(imagePath))
+                if (preview.exists() && preview.length() > 0L) {
+                    imagePreviewPathCache[imagePath] = preview.absolutePath
+                    return preview.absolutePath
+                }
+
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(src.absolutePath, boundsOpts)
+                val outW = boundsOpts.outWidth
+                val outH = boundsOpts.outHeight
+                if (outW <= 0 || outH <= 0) return null
+                // Small images already decode instantaneously; skip extra sidecar file
+                if (maxOf(outW, outH) <= 1600 && src.length() < PREVIEW_MIN_BYTES) {
+                    imagePreviewPathCache[imagePath] = ""
+                    return null
+                }
+
+                var sampleSize = 1
+                while (maxOf(outW / sampleSize, outH / sampleSize) > MAX_IMAGE_PREVIEW_DIM_PX * 2) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val decoded = BitmapFactory.decodeFile(src.absolutePath, decodeOpts) ?: return null
+                if (decoded.hasAlpha()) {
+                    decoded.recycle()
+                    imagePreviewPathCache[imagePath] = ""
+                    return null
+                }
+                val maxSide = maxOf(decoded.width, decoded.height)
+                val scaled = if (maxSide > MAX_IMAGE_PREVIEW_DIM_PX) {
+                    val scale = MAX_IMAGE_PREVIEW_DIM_PX.toFloat() / maxSide.toFloat()
+                    val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                    val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(decoded, dstW, dstH, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+                try {
+                    val tmp = File(preview.parentFile, "${preview.name}.tmp")
+                    FileOutputStream(tmp).use { out ->
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                        out.fd.sync()
+                    }
+                    if (!tmp.renameTo(preview)) {
+                        tmp.copyTo(preview, overwrite = true)
+                        tmp.delete()
+                    }
+                } finally {
+                    if (!scaled.isRecycled) scaled.recycle()
+                }
+                if (preview.exists() && preview.length() > 0L) {
+                    imagePreviewPathCache[imagePath] = preview.absolutePath
+                    preview.absolutePath
+                } else null
+            }.getOrNull()
+        }
 
         /**
          * Zero-I/O lookup for the last resolved natural aspect ratio of an image or video thumbnail.
@@ -405,6 +491,7 @@ class MediaStorageManager(private val context: Context) {
                     dst.delete()
                     return@withContext Result.failure(IOException("لم يتم التحقق من حفظ الصورة"))
                 }
+                ensureImagePreview(dst.absolutePath)
                 destFile = null
                 return@withContext Result.success(
                     SavedImageInfo(
@@ -699,7 +786,7 @@ class MediaStorageManager(private val context: Context) {
 
     private fun saveThumbnailBitmap(bitmap: Bitmap, thumbFile: File) {
         FileOutputStream(thumbFile).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 86, out)
             out.fd.sync()
         }
     }

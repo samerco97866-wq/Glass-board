@@ -51,9 +51,9 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Frameless video card displaying 100% of the original video frame with zero corner cropping or padding.
- * Uses TextureView so playback transforms smoothly under Compose graphicsLayer pan/zoom without
- * SurfaceView hole-punching artifacts.
+ * Frameless soft-rounded video card mirroring image items with minimal 5dp radius (~83% less corner
+ * occlusion than 12dp) and zero extra chrome or padding. Uses TextureView so playback transforms
+ * smoothly under Compose graphicsLayer pan/zoom without SurfaceView hole-punching artifacts.
  */
 @Composable
 fun VideoItemView(
@@ -67,8 +67,8 @@ fun VideoItemView(
     onPositionChanged: (Long) -> Unit = {}
 ) {
     val tokens = LocalGlassTokens.current
-    val shape = androidx.compose.ui.graphics.RectangleShape
-    val shadowShape = RoundedCornerShape(3.dp)
+    val shape = RoundedCornerShape(5.dp)
+    val shadowShape = shape
     val latestOnPlaybackEnded by rememberUpdatedState(onPlaybackEnded)
     val latestOnPositionChanged by rememberUpdatedState(onPositionChanged)
 
@@ -86,7 +86,8 @@ fun VideoItemView(
             thumbFile?.let { MediaStorageManager.peekCachedImageAspect(it.path, readExif = false) }
         )
     }
-    var thumbExists by remember(mediaPath) { mutableStateOf(thumbAspect != null) }
+    // Start optimistically so Coil begins decoding the poster on frame 0 without waiting for IO aspect checks
+    var thumbExists by remember(mediaPath) { mutableStateOf(thumbFile != null) }
     var videoExists by remember(mediaPath) { mutableStateOf(videoFile != null) }
 
     LaunchedEffect(mediaPath) {
@@ -183,6 +184,7 @@ fun VideoItemView(
                     contentScale = ContentScale.Fit,
                     filterQuality = FilterQuality.Medium,
                     onSuccess = { loadedPosterKeyRef[0] = posterCacheKey },
+                    onError = { thumbExists = false },
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {

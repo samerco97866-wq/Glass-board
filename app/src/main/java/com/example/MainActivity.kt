@@ -84,6 +84,18 @@ class MainActivity : ComponentActivity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 1001)
         }
+        // Tuned Coil ImageLoader keeps more board media hot in RAM and uses RGB_565 for opaque photos (2x faster upload, half RAM)
+        coil.Coil.setImageLoader(
+            coil.ImageLoader.Builder(applicationContext)
+                .memoryCache {
+                    coil.memory.MemoryCache.Builder(applicationContext)
+                        .maxSizePercent(0.30)
+                        .build()
+                }
+                .allowRgb565(true)
+                .crossfade(false)
+                .build()
+        )
         enableEdgeToEdge()
         setContent {
             val vm: AppViewModel = viewModel()

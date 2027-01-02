@@ -446,9 +446,8 @@ class RegionVideoExporter(private val context: Context) {
                             val topPx = viewport.offsetY + (vItem.y - frozenRect.top) * viewport.scale
                             val rightPx = viewport.offsetX + (vItem.x + vItem.width - frozenRect.left) * viewport.scale
                             val bottomPx = viewport.offsetY + (vItem.y + vItem.height - frozenRect.top) * viewport.scale
-                            // Keep cornerRadiusPx = 0f so 100% of the original video frame is preserved
-                            // while the GL shader still applies a subtle anti-aliased soft edge.
-                            val cornerRadiusPx = 0f
+                            // Minimal soft 6f corner radius keeps edges smooth with ~82% less corner occlusion than 14f
+                            val cornerRadiusPx = 6f * viewport.scale
 
                             glRenderer.beginClip(
                                 viewport.contentLeftPx,
@@ -1591,9 +1590,9 @@ class RegionVideoExporter(private val context: Context) {
                 } else {
                     itemRect
                 }
-                val shadowRadius = min(3f, min(shadowBounds.width(), shadowBounds.height()) * 0.5f)
+                val cornerRadius = min(6f, min(shadowBounds.width(), shadowBounds.height()) * 0.5f)
                 val layer = currentLayer ?: createLayerCanvas(withBackground = false).also { currentLayer = it }
-                imageExporter.drawCardShadow(layer.second, shadowBounds, shadowRadius)
+                imageExporter.drawCardShadow(layer.second, shadowBounds, cornerRadius)
                 currentLayerHasContent = true
                 pendingSlots.add(ExportDrawOp.VideoSlot(item))
                 pendingSlotBounds.add(itemRect)
@@ -1633,12 +1632,12 @@ class RegionVideoExporter(private val context: Context) {
                         if (poster != null && !poster.isRecycled) {
                             imageExporter.drawImageItem(layer.second, item, poster, isDark, cairoTypeface)
                         } else {
-                            val shadowRadius = min(3f, min(item.width, item.height) * 0.5f)
-                            imageExporter.drawCardShadow(layer.second, itemRect, shadowRadius)
+                            val fallbackRadius = min(6f, min(item.width, item.height) * 0.5f)
+                            imageExporter.drawCardShadow(layer.second, itemRect, fallbackRadius)
                             val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                 color = if (isDark) android.graphics.Color.rgb(24, 34, 44) else android.graphics.Color.rgb(28, 38, 48)
                             }
-                            layer.second.drawRect(itemRect, placeholderPaint)
+                            layer.second.drawRoundRect(itemRect, fallbackRadius, fallbackRadius, placeholderPaint)
                         }
                     }
                     BoardItemType.AUDIO -> {
